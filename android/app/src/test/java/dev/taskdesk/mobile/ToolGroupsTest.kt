@@ -65,6 +65,16 @@ class ToolGroupsTest {
     }
 
     @Test
+    fun frenchLowerCasesButKeepsAnIntegrationsName() {
+        val dir = listOf(File("src/main/assets/i18n"), File("app/src/main/assets/i18n")).first { it.isDirectory }
+        val french = I18n.parse(File(dir, "fr-chat.json").readText())
+        val fr: ToolTr = { k, v -> translate(Lang.FR, k, french, *v.toList().toTypedArray()) }
+        val read = ToolGroups.Step("read", "Read {file}")
+        assertEquals("Commande exécutée, fichier lu", ToolGroups.text(listOf(read, ToolGroups.Step("command", "Ran {command}")), Lang.FR, fr))
+        assertEquals("2 fichiers lus, Slack utilisé", ToolGroups.text(listOf(read, read, ToolGroups.Step("tool", null, "Slack")), Lang.FR, fr))
+    }
+
+    @Test
     fun everyGroupWordHasGerman() {
         val keys = ToolGroups.WORDS.values.flatMap { listOf(it.first, it.second) } + ToolGroups.MORE_KEY + ToolGroups.SOURCE_KEY + listOf("Running…", "(no output)", "A step failed", "Typed “{text}”", "Used the computer")
         for (k in keys) assertTrue("German for $k", german.containsKey(k))

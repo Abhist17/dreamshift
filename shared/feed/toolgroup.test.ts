@@ -24,6 +24,17 @@ test('German keeps its nouns and has every phrase', () => {
   assert.equal(de(SOURCE_KEY, { name: 'Linear' }), 'Linear genutzt');
 });
 
+test('Spanish and French: a phrase after the first starts in lower case, an integration keeps its name', () => {
+  const es = (key: string, vars?: Record<string, string | number>) => translate('es', key, vars);
+  const fr = (key: string, vars?: Record<string, string | number>) => translate('fr', key, vars);
+  const steps: GroupStep[] = [{ act: 'read', labelKey: 'Read {file}' }, { act: 'command', labelKey: 'Ran {command}' }];
+  assert.equal(groupText(steps, es, 'es'), 'Comando ejecutado, archivo leído');
+  assert.equal(groupText(steps, fr, 'fr'), 'Commande exécutée, fichier lu');
+  const slack: GroupStep[] = [{ act: 'read', labelKey: 'Read {file}' }, { act: 'read', labelKey: 'Read {file}' }, { act: 'tool', source: { name: 'Slack' } }];
+  assert.equal(groupText(slack, es, 'es'), '2 archivos leídos, usó Slack');
+  assert.equal(groupText(slack, fr, 'fr'), '2 fichiers lus, Slack utilisé');
+});
+
 test('groupKind: the act, finer for edits, the web and the browser', () => {
   assert.equal(groupKind({ act: 'edit', labelKey: 'Created {file}' }), 'create');
   assert.equal(groupKind({ act: 'edit', labelKey: 'Deleted {file}' }), 'edit');

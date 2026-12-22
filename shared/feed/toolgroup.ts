@@ -92,13 +92,15 @@ export function groupPhrases(steps: GroupStep[]): { parts: LabelPart[]; more: nu
 
 type Tr = (key: string, vars?: Record<string, string | number>) => string;
 
-/** The group line in the person's language. English lower-cases each phrase after the first ("Read 3 files, ran 2
- *  commands"); German keeps its nouns. */
+/** The group line in the person's language. Each phrase after the first starts in lower case ("Read 3 files, ran 2
+ *  commands", "Fichier lu, commande exécutée"); German keeps its nouns, and an integration's name stays as it is
+ *  ("Fichier lu, Slack utilisé"). */
 export function groupText(steps: GroupStep[], tr: Tr, lang: string): string {
   const { parts, more } = groupPhrases(steps);
   const words = parts.map((p, i) => {
     const t = tr(p.key, p.vars);
-    return i > 0 && lang === 'en' ? t.charAt(0).toLowerCase() + t.slice(1) : t;
+    const name = p.vars?.name;
+    return i > 0 && lang !== 'de' && !(name && t.startsWith(String(name))) ? t.charAt(0).toLowerCase() + t.slice(1) : t;
   });
   const list = words.join(', ');
   return more > 0 ? tr(MORE_KEY, { list, n: more }) : list;

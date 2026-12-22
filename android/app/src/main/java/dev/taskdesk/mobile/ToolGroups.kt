@@ -114,12 +114,14 @@ object ToolGroups {
         return parts to kinds.drop(2).sumOf { counts[it]!! }
     }
 
-    /** The group line in `lang`. English lower-cases each phrase after the first; German keeps its nouns. */
+    /** The group line in `lang`. Each phrase after the first starts in lower case; German keeps its nouns, and an
+     *  integration's name stays as it is ("Fichier lu, Slack utilisé"). */
     fun text(steps: List<Step>, lang: Lang, t: ToolTr): String {
         val (parts, more) = phrases(steps)
         val list = parts.mapIndexed { i, p ->
             val s = t(p.first, p.second)
-            if (i > 0 && lang != Lang.DE) s.replaceFirstChar { it.lowercaseChar() } else s
+            val named = (p.second["name"] as? String)?.let { it.isNotEmpty() && s.startsWith(it) } ?: false
+            if (i > 0 && lang != Lang.DE && !named) s.replaceFirstChar { it.lowercaseChar() } else s
         }.joinToString(", ")
         return if (more > 0) t(MORE_KEY, mapOf("list" to list, "n" to more)) else list
     }

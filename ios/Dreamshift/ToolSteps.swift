@@ -113,12 +113,14 @@ enum ToolSteps {
         return (parts, more)
     }
 
-    /// The group line in `lang`. English lower-cases each phrase after the first; German keeps its nouns.
+    /// The group line in `lang`. Each phrase after the first starts in lower case; German keeps its nouns, and an
+    /// integration's name stays as it is ("Fichier lu, Slack utilisé").
     static func text(_ steps: [Step], lang: Lang, translate t: (String, [String: Any]) -> String) -> String {
         let (parts, more) = phrases(steps)
         let words = parts.enumerated().map { i, p -> String in
             let s = t(p.0, p.1)
-            return i > 0 && lang != .de ? s.prefix(1).lowercased() + s.dropFirst() : s
+            let named = (p.1["name"] as? String).map { !$0.isEmpty && s.hasPrefix($0) } ?? false
+            return i > 0 && lang != .de && !named ? s.prefix(1).lowercased() + s.dropFirst() : s
         }
         let list = words.joined(separator: ", ")
         return more > 0 ? t("{list} and {n} more", ["list": list, "n": more]) : list

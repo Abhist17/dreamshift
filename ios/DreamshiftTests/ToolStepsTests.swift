@@ -59,6 +59,14 @@ final class ToolStepsTests: XCTestCase {
         XCTAssertEqual(ToolSteps.text(steps, lang: .de, translate: de), "2 Dateien gelesen, Befehl ausgeführt und 1 mehr")
     }
 
+    func testFrenchLowerCasesButKeepsAnIntegrationsName() {
+        let french = L10n.load(.fr, bundle: Bundle(for: L10n.self))
+        let fr: (String, [String: Any]) -> String = { translate(.fr, $0, $1, german: french) }
+        let read = ToolSteps.Step(act: "read", labelKey: "Read {file}")
+        XCTAssertEqual(ToolSteps.text([read, ToolSteps.Step(act: "command", labelKey: "Ran {command}")], lang: .fr, translate: fr), "Commande exécutée, fichier lu")
+        XCTAssertEqual(ToolSteps.text([read, read, ToolSteps.Step(act: "tool", source: "Slack")], lang: .fr, translate: fr), "2 fichiers lus, Slack utilisé")
+    }
+
     /// Tool events as server/mobile.ts slimEvents sends them: the item model, short args, the command and the output.
     func testDecodeAndLabel() throws {
         let json = #"[{"id":"a","at":1,"kind":"tool","name":"mcp__cua_mac__run_steps","summary":"","act":"computer","label":"Clicked “Save” and 2 more steps","labelKey":"{sub} and {n} more steps","labelVars":{"n":"2"},"labelSub":{"key":"Clicked “{target}”","vars":{"target":"Save"}},"icon":"monitor","source":{"name":"Computer"},"kv":[{"k":"steps","v":""},{"k":"1","v":"Clicked “Save”","d":1,"label":{"key":"Clicked “{target}”","vars":{"target":"Save"}}}],"running":true},{"id":"b","at":2,"kind":"tool","name":"Bash","summary":"ls","act":"command","label":"Ran ls","labelKey":"Ran {command}","labelVars":{"command":"ls"},"icon":"terminal","kv":[{"k":"description","v":"List"}],"cmd":"ls","result":"a\nb","isError":true,"added":2,"removed":1},{"id":"c","at":3,"kind":"tool","name":"Read","summary":"/a/b.ts"}]"#
