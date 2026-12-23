@@ -527,11 +527,14 @@ enum CronText {
         guard dom == "*", mon == "*" else { return cron }
         // Every few minutes or hours only on every day: the words have no room for the days ("0 */2 * * 1-5" is not
         // "Every 2 h"), so such a line shows as it is.
-        if h == "*", dow == "*", let n = m.split(separator: "/").last.flatMap({ Int($0) }), m.hasPrefix("*/") { return tr("Every {n} min", ["n": n]) }
+        // A step starts over at the next hour or day, so one that does not divide it leaves uneven gaps ("*/45" runs at :00
+        // and :45): that line shows as it is too (web/cron.ts `step`).
+        func step(_ f: String, _ cycle: Int) -> Int? { Int(f.dropFirst(2)).flatMap { $0 > 0 && cycle % $0 == 0 ? $0 : nil } }
+        if h == "*", dow == "*", m.hasPrefix("*/") { return step(m, 60).map { tr("Every {n} min", ["n": $0]) } ?? cron }
         if h == "*", dow == "*", let mm = Int(m) { return tr("Every hour at :{min}", ["min": String(format: "%02d", mm)]) }
         if m.allSatisfy(\.isNumber), let mm = Int(m) {
-            if h.hasPrefix("*/"), let n = Int(h.dropFirst(2)) {
-                guard dow == "*" else { return cron }
+            if h.hasPrefix("*/") {
+                guard dow == "*", let n = step(h, 24) else { return cron }
                 if n == 1 { return tr("Every hour at :{min}", ["min": String(format: "%02d", mm)]) }
                 return tr("Every {n} h at :{min}", ["n": n, "min": String(format: "%02d", mm)])
             }

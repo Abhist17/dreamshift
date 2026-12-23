@@ -45,6 +45,12 @@ class BotsTodosTest {
         assertEquals("0 */2 * * 1-5", BotRules.cronWords("0 */2 * * 1-5"))
         assertEquals("30 * * * 1-5", BotRules.cronWords("30 * * * 1-5"))
         assertEquals("*/30 * * * 6", BotRules.cronWords("*/30 * * * 6"))
+        // A step that does not divide the hour or the day leaves uneven gaps: the line shows as it is.
+        assertEquals("*/45 * * * *", BotRules.cronWords("*/45 * * * *"))
+        assertEquals("0 */5 * * *", BotRules.cronWords("0 */5 * * *"))
+        assertEquals("*/0 * * * *", BotRules.cronWords("*/0 * * * *"))
+        assertEquals("Every 20 min", BotRules.cronWords("*/20 * * * *"))
+        assertEquals("Every 6 h at :00", BotRules.cronWords("0 */6 * * *"))
     }
 
     @Test fun whenText() {

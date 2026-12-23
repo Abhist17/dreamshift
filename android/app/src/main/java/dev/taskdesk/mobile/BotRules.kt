@@ -85,13 +85,17 @@ object BotRules {
         if (dom != "*" || mon != "*") return cron
         // Every few minutes or hours only on every day: the words have no room for the days ("0 */2 * * 1-5" is not
         // "Every 2 h"), so such a line shows as it is.
-        if (h == "*" && dow == "*" && m.startsWith("*/")) m.removePrefix("*/").toIntOrNull()?.let { return tr("Every {n} min", "n" to it) }
+        // A step starts over at the next hour or day, so one that does not divide it leaves uneven gaps ("*/45" runs at :00
+        // and :45): that line shows as it is too (web/cron.ts `step`).
+        fun step(f: String, cycle: Int): Int? = f.removePrefix("*/").toIntOrNull()?.takeIf { it > 0 && cycle % it == 0 }
+        if (h == "*" && dow == "*" && m.startsWith("*/")) return step(m, 60)?.let { tr("Every {n} min", "n" to it) } ?: cron
         if (h == "*" && dow == "*") m.toIntOrNull()?.let { return tr("Every hour at :{mm}", "mm" to "%02d".format(Locale.ROOT, it)) }
         val mm = m.takeIf { s -> s.isNotEmpty() && s.all { it.isDigit() } }?.toIntOrNull() ?: return cron
-        if (h.startsWith("*/")) h.removePrefix("*/").toIntOrNull()?.let {
-            if (dow != "*") return cron
-            if (it == 1) return tr("Every hour at :{mm}", "mm" to "%02d".format(Locale.ROOT, mm))
-            return tr("Every {n} h at :{mm}", "n" to it, "mm" to "%02d".format(Locale.ROOT, mm))
+        if (h.startsWith("*/")) {
+            val n = step(h, 24)
+            if (n == null || dow != "*") return cron
+            if (n == 1) return tr("Every hour at :{mm}", "mm" to "%02d".format(Locale.ROOT, mm))
+            return tr("Every {n} h at :{mm}", "n" to n, "mm" to "%02d".format(Locale.ROOT, mm))
         }
         val parts = h.split(',')
         val hours = parts.mapNotNull { it.toIntOrNull() }

@@ -19,4 +19,13 @@ final class CronTextTests: XCTestCase {
         XCTAssertEqual(CronText.words("30 * * * 1-5"), "30 * * * 1-5")
         XCTAssertEqual(CronText.words("*/30 * * * 6"), "*/30 * * * 6")
     }
+
+    /// A step that does not divide the hour or the day leaves uneven gaps: the line shows as it is.
+    func testUnevenSteps() {
+        XCTAssertEqual(CronText.words("*/45 * * * *"), "*/45 * * * *")
+        XCTAssertEqual(CronText.words("0 */5 * * *"), "0 */5 * * *")
+        XCTAssertEqual(CronText.words("*/0 * * * *"), "*/0 * * * *")
+        XCTAssertEqual(CronText.words("*/20 * * * *"), "Every 20 min")
+        XCTAssertEqual(CronText.words("0 */6 * * *"), "Every 6 h at :00")
+    }
 }
