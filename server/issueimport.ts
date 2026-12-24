@@ -489,7 +489,12 @@ export function csvDate(s: string, dayFirst = false, tz?: string | null): string
   m = /^(\d{1,2})\/([A-Za-z]{3})[a-z]*\/(\d{2,4})/.exec(v);
   if (m && MONTHS.includes(m[2].toLowerCase())) return ymd(+m[3], MONTHS.indexOf(m[2].toLowerCase()) + 1, +m[1]);
   m = NUMERIC_DATE.exec(v);
-  if (m) return dayFirst ? ymd(+m[4], +m[3], +m[1]) : ymd(+m[4], +m[1], +m[3]);
+  if (m) {
+    const day = dayFirst ? ymd(+m[4], +m[3], +m[1]) : ymd(+m[4], +m[1], +m[3]);
+    // "12/16/2026 23:30:00 UTC": a time with a zone is read like the same ISO timestamp, as the day in `tz` (#7698).
+    const zoned = /^\s+(\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:Z|UTC|GMT|[+-]\d{2}(?::?\d{2})?))$/i.exec(v.slice(m[0].length));
+    return day && zoned ? csvDate(`${day} ${zoned[1].replace(/^(\d):/, '0$1:')}`, false, tz) : day;
+  }
   m = /^(\d{1,2})\.(\d{1,2})\.(\d{2,4})/.exec(v);
   if (m) return ymd(+m[3], +m[2], +m[1]);
   // Notion writes the zone in brackets: "December 16, 2026 11:30 PM (GMT+5:30)". Date.parse skips what is in brackets,
