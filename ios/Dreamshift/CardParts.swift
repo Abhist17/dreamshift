@@ -7,10 +7,10 @@ import Foundation
 enum CardParts {
     struct LinkLine: Equatable { var url: String; var label: String }
 
-    private static let urlRule = "https?://[^\\s<>`()\\[\\]]{1,2000}?[^\\s<>`()\\[\\].,;:!?'\"]"
+    private static let urlRule = "https?://(?:[^\\s<>`()\\[\\]]|\\([^\\s<>`()\\[\\]]*\\)){1,1999}(?:\\([^\\s<>`()\\[\\]]*\\)|[^\\s<>`()\\[\\].,;:!?'\"])"
     private static let bare = try! NSRegularExpression(pattern: "^(" + urlRule + ")$")
     private static let angle = try! NSRegularExpression(pattern: "^<(https?://[^\\s<>`]{1,2000})>$")
-    private static let mdLink = try! NSRegularExpression(pattern: "^\\[([^\\]\\n`]{1,160})\\]\\((https?://[^\\s<>`()]{1,2000})\\)$")
+    private static let mdLink = try! NSRegularExpression(pattern: "^\\[([^\\]\\n`]{1,160})\\]\\((https?://(?:[^\\s<>`()]|\\([^\\s<>`()]*\\)){1,2000})\\)$")
     private static let alert = try! NSRegularExpression(pattern: "^\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\\][ \\t]*(?:\\n|$)", options: [.caseInsensitive])
 
     private static func groups(_ re: NSRegularExpression, _ s: String) -> [String]? {
@@ -77,6 +77,25 @@ enum CardParts {
             if v.contains("\n") { return "\(label):\n" + v.split(separator: "\n", omittingEmptySubsequences: false).map { "  \($0)" }.joined(separator: "\n") }
             return "\(label): \(v)"
         }.joined(separator: "\n")
+    }
+
+    /// The first field without a value (the one that takes the focus when the card comes in), nil when all have one.
+    static func firstEmptyField(_ values: [String]) -> Int? {
+        values.firstIndex { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    /// Where ↵ in field `i` goes (web Dock.tsx `onEnter`): the next empty field after it, else the next one; after the
+    /// last one a card without options sends the form (`send`), one with options leaves the keyboard (`done`).
+    enum AfterField: Equatable { case field(Int), send, done }
+    static func afterField(_ i: Int, values: [String], hasOptions: Bool) -> AfterField {
+        if let next = values.indices.first(where: { $0 > i && values[$0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { return .field(next) }
+        if i + 1 < values.count { return .field(i + 1) }
+        return hasOptions ? .done : .send
+    }
+
+    /// The first empty field takes the keyboard when the card comes in, but never while the person types elsewhere.
+    static func autofocusField(_ values: [String], typing: Bool) -> Int? {
+        typing ? nil : firstEmptyField(values)
     }
 
     /// An option's reply with the form's filled values in front (web/cardparts.ts `replyWithFields`): a pick on a card

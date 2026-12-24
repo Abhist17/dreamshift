@@ -25,6 +25,7 @@ import { GATEWAY_TOKEN, asksFirst, offForAgents, secretsOf } from './connectors.
 import { BIN, CONFIG_DIR, NODE, fill, readJson, writeJson } from './util.mjs'
 import { dropGrantFiles, grantDir, grantEnv, grantOf, isLoopback, readCache, readOnlyTool, writeCache } from './protected.mjs'
 import { signinState } from './signin.mjs'
+import { issuersOf, metadataUrls } from './probe.mjs'
 import { defOf, exportCred } from './credseal.mjs'
 import { getSecret } from './secrets.mjs'
 import { APP_TOKEN_KEY, appTokenAt } from './github.mjs'
@@ -193,7 +194,7 @@ export async function authServer(serverUrl, f = fetch) {
       return null
     }
   }
-  let issuer = u.origin
+  let issuers = [u.origin]
   let scopes
   // The resource the tokens are for: the one the server names (RFC 9728) when it is the server's own (`ownResource`),
   // else its URL. DigitalOcean names https://mcp.digitalocean.com for https://mcp.digitalocean.com/mcp and refuses
@@ -202,20 +203,20 @@ export async function authServer(serverUrl, f = fetch) {
   for (const p of [`/.well-known/oauth-protected-resource${u.pathname.replace(/\/$/, '')}`, '/.well-known/oauth-protected-resource']) {
     const j = await lookup(new URL(p, u.origin))
     if (!j) continue
-    if (j.authorization_servers?.[0]) issuer = j.authorization_servers[0]
+    issuers = issuersOf(j, u.origin)
     scopes = j.scopes_supported
     if (typeof j.resource === 'string' && ownResource(j.resource, serverUrl)) resource = j.resource
     break
   }
   if (unsure) throw noAnswer()
-  const iu = new URL(issuer)
-  const tail = iu.pathname.replace(/\/$/, '')
-  for (const p of [`/.well-known/oauth-authorization-server${tail}`, `${tail}/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration${tail}`, `${tail}/.well-known/openid-configuration`]) {
-    const j = await lookup(new URL(p, iu.origin))
-    if (!j?.token_endpoint) continue
-    const m = { ...j, scopes: scopes ?? j.scopes_supported, resource: resource ?? serverUrl }
-    if (!unsure) meta.set(serverUrl, m)
-    return m
+  for (const issuer of issuers) {
+    for (const at of metadataUrls(issuer)) {
+      const j = await lookup(at)
+      if (!j?.token_endpoint) continue
+      const m = { ...j, scopes: scopes ?? j.scopes_supported, resource: resource ?? serverUrl }
+      if (!unsure) meta.set(serverUrl, m)
+      return m
+    }
   }
   if (unsure) throw noAnswer()
   // Last resort (older servers): the default paths on the server's origin.
@@ -235,7 +236,7 @@ export function safeTokenEndpoint(u) {
 }
 
 async function tokenRequest(endpoint, params, entry, f = fetch, { sleep } = {}) {
-  if (!safeTokenEndpoint(endpoint)) throw new Error(`the token endpoint is not an https address (${String(endpoint).slice(0, 100)})`)
+  if (!safeTokenEndpoint(endpoint)) throw new Error(`the token endpoint is not an https address (${cutText(endpoint, 100)})`)
   const body = new URLSearchParams({ ...params, client_id: entry.clientId })
   const headers = { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }
   if (entry.clientSecret) body.set('client_secret', entry.clientSecret)
@@ -399,7 +400,7 @@ export async function startLogin(name, { redirect = LOCAL_REDIRECT, clientId: ho
     const j = await r.json().catch(() => ({}))
     // Say the service's own reason (Dropbox: only pre-registered partners; Vercel, Intercom, Square: this return
     // address is not on their list), not just the status.
-    const why = typeof j.error_description === 'string' ? j.error_description.slice(0, 200) : typeof j.error === 'string' ? j.error : ''
+    const why = typeof j.error_description === 'string' ? cutText(j.error_description, 200) : typeof j.error === 'string' ? j.error : ''
     if (!r.ok || !j.client_id) throw new Error(`${name}: client registration failed (${r.status}${why ? `: ${why}` : ''})`)
     clientId = j.client_id
     clientSecret = j.client_secret
@@ -916,7 +917,8 @@ function freeFromCache(store, name, body) {
     else if (m.method === 'tools/list' && cache?.tools && !m.params?.cursor) answers.push({ jsonrpc: '2.0', id: m.id, result: { tools: cache.tools } })
     else return null
   }
-  return Array.isArray(j) ? answers : (answers[0] ?? null)
+  if (!answers.length) return { status: 202, body: '' }
+  return { status: 200, body: Array.isArray(j) ? answers : answers[0] }
 }
 
 /** Keeps a connector's free answers (initialize, tools/list) for the time its credential is sealed. */
@@ -1018,7 +1020,7 @@ export function serve({ hosts, port = gatewayPort(), single, runCommand = () => 
       // kept at the last one.
       if (sealed) {
         const cached = freeFromCache(store, name, body)
-        if (cached) return send(res, 200, cached)
+        if (cached) return send(res, cached.status, cached.body)
       }
     }
     // Sealed: a server still running from before (it had the clear sign-in) stops.
@@ -1131,7 +1133,7 @@ export async function checkConnector(name, { port = gatewayPort(), person: p = o
       msg = j?.error?.message ?? null
     } catch {}
     if (r.ok && !msg) return { name, ok: true }
-    return { name, ok: false, error: (msg ?? `the gateway answered ${r.status}`).replace(/: taskdesk gateway login .*$/, '').slice(0, 300) }
+    return { name, ok: false, error: cutText((msg ?? `the gateway answered ${r.status}`).replace(/: taskdesk gateway login .*$/, ''), 300) }
   } catch (e) {
     return { name, ok: false, error: `gateway not reachable (${e.message})` }
   }

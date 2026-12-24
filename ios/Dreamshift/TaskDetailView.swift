@@ -67,6 +67,10 @@ struct TaskChat: View {
     @State private var previewOpenedAt: Double?
     /// A tapped link that is a file on the server and none of the task's previews: a short note says so.
     @State private var serverFileNote = false
+    /// The agent's Settings page for this chat (`ui` open_local_browser "#/settings/…"), over the chat (SettingsAsk.swift).
+    @State private var settingsAskPage: SettingsAskPage?
+    /// A file path tapped in the chat that the server could not find or show (ChatPath, server/openpath.ts).
+    @State private var pathNotFound = false
     /// Two pages on screen (TaskListView): the browser opens on the right page, this chat moves to the left one.
     @Environment(\.browserBeside) private var browserBeside
     /// The reply box's text lives in a class the chat does not observe; only the reply box does (DraftObserving). As
@@ -162,7 +166,7 @@ struct TaskChat: View {
     /// A Bot's page (BotSheet.swift): a tap on its stat tiles.
     @State private var showBot = false
     /// The setup session's chat: the checklist's open items (nil for every other chat), and its sheet.
-    @State private var setupOpen: Int?
+    @State private var setupOpen: SetupProgress?
     @State private var showSetup = false
     @State private var deleting: TaskItem?
     @State private var rewindTarget: ChatRewindTarget?
@@ -228,7 +232,7 @@ struct TaskChat: View {
     /// reply, also one that asks something, a stop, an error, a card not on the screen), so the person can always end
     /// the task in one click; an open question card keeps the place to itself (web/dock.ts `replyArchiveOf`).
     private var replyArchive: Bool {
-        guard canArchive, !isWorking, task?.status == "input", d.noOpenAsks, dockIds.isEmpty, outbox.isEmpty, myVoice.isEmpty else { return false }
+        guard canArchive, !isWorking, task?.status == "input", d.noOpenAsks, dockIds.isEmpty, outbox.isEmpty, myVoice.isEmpty, d.kept.isEmpty else { return false }
         return d.lastIsAssistant
     }
 
@@ -298,10 +302,29 @@ struct TaskChat: View {
     /// A share link, a task's files elsewhere or (on the Dreamshift network) a page of the server open in the app's
     /// preview (NetLinks, `LinkOpening.handle` → `NetOpen`), never in a browser.
     private func openLink(_ url: URL) -> OpenURLAction.Result {
+        // A file path in the chat's inline code (Markdown's ChatPath link): the server opens it in the local browser.
+        if let path = ChatPath.path(of: url) { openChatPath(path); return .handled }
         switch PreviewTap.of(url.absoluteString, previews: task?.effectiveLocalBrowserPages ?? []) {
         case let .open(p): openPreview(p.url); return .handled
         case .serverFile where NetOpen.kind(url.absoluteString) == .web: serverFileNote = true; return .handled
         case .serverFile, .other: return LinkOpening.handle(url)
+        }
+    }
+
+    /// POST /api/tasks/<id>/open-path: the file shows in the local browser like a page the agent opened (beside the
+    /// chat or full screen); when the server cannot find or show it, an alert says so.
+    private func openChatPath(_ path: String) {
+        guard let api = store.api else { pathNotFound = true; return }
+        let id = taskId
+        Task {
+            do {
+                let page = try await api.openPath(id, path: path)
+                _ = await store.refresh(full: false)
+                markPreviewSeen(page.at)
+                if let previewBeside { previewBeside(page.url) } else { previewStart = page.url; showPreviews = true }
+            } catch {
+                pathNotFound = true
+            }
         }
     }
 
@@ -363,6 +386,8 @@ struct TaskChat: View {
         rowActions.loadFold = { fid in Task { await model.loadFold(fid) } }
         rowActions.retryVoice = { id in voiceOutbox.retry(id, store: store) }
         rowActions.discardVoice = { id in withAnimation { voiceOutbox.discard(id) } }
+        rowActions.retryKept = { id in MessageOutbox.shared.retry(id, store: store) }
+        rowActions.editKept = { id in editKept(id) }
         rowActions.queuedAction = { act, e in queuedAction(act, e) }
         rowActions.editQueued = { e in editQueuedMessage(e) }
         rowActions.voiceAction = { act, e in voiceAction(act, e) }
@@ -486,14 +511,23 @@ struct TaskChat: View {
         // desktop app opens its pane; on one page the "Open preview" row at the bottom offers it until it is opened
         // (PreviewSeen, #1413).
         .onChange(of: taskId, initial: true) { _, id in previewOpenedAt = PreviewSeen.seen(id) }
-        .onChange(of: task?.effectiveLocalBrowserPages.first?.at, initial: true) { _, at in
+        // The agent's newest page only: a file the person opened from a path in the chat is no news (`byPerson`).
+        .onChange(of: PreviewSeen.newest(task?.effectiveLocalBrowserPages ?? [])?.at, initial: true) { _, at in
             guard let t = task else { return }
             let newest = at ?? 0
             guard let seen = seenPreviewAt else { seenPreviewAt = newest; return }
-            guard newest > seen, let p = t.effectiveLocalBrowserPages.first else { return }
+            guard newest > seen, let p = PreviewSeen.newest(t.effectiveLocalBrowserPages) else { return }
             seenPreviewAt = newest
             if let previewBeside { markPreviewSeen(p.at); previewBeside(p.url) }
         }
+        // The agent's Settings page for this chat: over the chat once, when the chat is open (an ask of another chat
+        // waits on its task until the person opens that one; the desktop app and the web open it beside the chat).
+        .onChange(of: SettingsAskKey(task: taskId, ask: task?.settingsAsk, me: store.me?.person), initial: true) { _, k in
+            guard SettingsAsk.opens(k.ask, me: k.me, seen: SettingsAsk.seen(k.task), since: SettingsAsk.since), let ask = k.ask else { return }
+            SettingsAsk.mark(k.task, at: ask.at)
+            settingsAskPage = SettingsAskPage(page: SettingsAsk.page(ask.url), at: ask.at)
+        }
+        .sheet(item: $settingsAskPage) { p in SettingsAskSheet(page: p.page).environmentObject(store) }
         .fullScreenCover(isPresented: $showPreviews) { PreviewsSheet(previews: task?.effectiveLocalBrowserPages ?? [], api: store.api, taskId: taskId, start: previewStart) }
         .fullScreenCover(item: $mediaPresentation) { m in MediaViewer(paths: m.paths, index: m.index) }
         // Links in the chat and on the cards: a path on the server opens its preview or says why it cannot (#1413).
@@ -501,6 +535,9 @@ struct TaskChat: View {
         .environment(\.openURL, model.openURL { openLink($0) })
         .environment(\.openChatMedia) { paths, idx in mediaPresentation = ChatMediaPresentation(paths: paths, index: idx) }
         .alert(tr("This file is on the server; ask the agent to open it in the local browser."), isPresented: $serverFileNote) {
+            Button(tr("OK"), role: .cancel) {}
+        }
+        .alert(tr("File not found on this server"), isPresented: $pathNotFound) {
             Button(tr("OK"), role: .cancel) {}
         }
         .fullScreenCover(isPresented: $showBrowser) { if let api = store.api { LiveBrowserView(api: api, url: nil, taskId: taskId) } }
@@ -700,6 +737,8 @@ struct TaskChat: View {
         // How many rows the chat shows while the person types (the typing meter's "rows ≤", Perf.swift).
         .onChange(of: model.useLazyList ? rows.count : min(rows.count, pageLength), initial: true) { _, n in TypingMeter.shared.rows = n }
         .onDisappear { if focused { TypingMeter.shared.focus(false) } }
+        // Find in chat searches the whole chat: the part before the loaded page comes first (ChatModel.page).
+        .onChange(of: showFind) { _, on in if on { model.loadWhole() } }
         // The task's whole topic under the top bar (the bar itself has no room next to its buttons): one line, a tap
         // shows all of it.
         // iPad: files and pictures dragged in from another app (Files, Photos, Safari) attach to the reply, as a paste does.
@@ -789,9 +828,16 @@ struct TaskChat: View {
                 }
             }
             // The setup session (docs/phone-setup.md): its checklist as a sheet.
-            if let n = setupOpen {
+            // A ring and "3/13", like the web's top bar button; the label says how many are open.
+            if let p = setupOpen {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { showSetup = true } label: { Text(n > 0 ? tr("Setup · {n} open", ["n": n]) : tr("Setup")) }
+                    Button { showSetup = true } label: {
+                        HStack(spacing: 6) {
+                            SetupRing(done: p.done, total: p.total)
+                            Text("\(p.done)/\(p.total)").monospacedDigit()
+                        }
+                    }
+                    .accessibilityLabel(p.open > 0 ? tr("Setup · {n} open", ["n": p.open]) : tr("Setup"))
                 }
             }
             // The ⋯ menu is the system's own overflow (secondaryAction), not a Menu of ours: where the bar has no room
@@ -814,7 +860,7 @@ struct TaskChat: View {
                     }
                     // Scrolled up to the oldest shown row: the next page loads by itself, and the chat stays where it was.
                     // (Where it really is on screen, not onAppear: in this plain VStack every row "appears" at once.)
-                    if allRows.count > pageLength {
+                    if allRows.count > pageLength || model.older > 0 {
                         VStack(alignment: .leading, spacing: 10) { SkeletonRows(count: 2) }.padding(.vertical, 6)
                             .onGeometryChange(for: Bool.self, of: { $0.frame(in: .scrollView).maxY > -300 }) { near in
                                 layout.spinnerNear = near
@@ -841,11 +887,10 @@ struct TaskChat: View {
                     // The open card, at the end of the chat: it scrolls with the messages like any of them. Folded to one
                     // line once the person sent something while it stays open, so their message and the answer show.
                     if !dockIds.isEmpty, dockFolded, let id = openCardId {
-                        DockLine(text: dockLineText, icon: "chevron.up") {
+                        foldedOpenCard {
                             withAnimation(Motion.tap) { cardFold = nil; cardOpened = id; cardOpenedAt = sentAfterCard }
                             cardJump += 1
                         }
-                        .accessibilityHint(tr("Shows the whole card"))
                         .id("card")
                         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { layout.dockHeight = $0 }
                         .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .scrollView).minY }) { layout.cardTop = $0; updateCardInSight() }
@@ -1015,11 +1060,10 @@ struct TaskChat: View {
             {
                 if dockFolded {
                     return AnyView(
-                        DockLine(text: dockLineText, icon: "chevron.up") {
+                        foldedOpenCard {
                             cardFold = nil; cardOpened = id; cardOpenedAt = sentAfterCard
                             cardJump += 1
                         }
-                        .accessibilityHint(tr("Shows the whole card"))
                     )
                 }
                 return AnyView(
@@ -1047,7 +1091,8 @@ struct TaskChat: View {
             onAtEndChanged: { setAtEnd($0) },
             onCardInSightChanged: { v in if cardInSight != v { cardInSight = v } },
             onReadingCardChanged: { r in if readingCard != r { readingCard = r } },
-            onConsumedScroll: { id in if lazyScrollRequest?.id == id { lazyScrollRequest = nil } }
+            onConsumedScroll: { id in if lazyScrollRequest?.id == id { lazyScrollRequest = nil } },
+            onNearTop: { model.loadWhole() }
         )
         ChatList(input: listInput)
             .ignoresSafeArea(.container, edges: .top)
@@ -1213,7 +1258,7 @@ struct TaskChat: View {
             }.environmentObject(store)
         }
         .sheet(isPresented: $showBot) { BotSheet(taskId: taskId).environmentObject(store) }
-        .sheet(isPresented: $showSetup, onDismiss: { Task { setupOpen = await SetupChecklist.openCount(store.api, taskId: taskId) } }) {
+        .sheet(isPresented: $showSetup, onDismiss: { Task { setupOpen = await SetupChecklist.progress(store.api, taskId: taskId) } }) {
             if let api = store.api { SetupChecklistSheet(api: api) }
         }
         .sheet(isPresented: $showLinearSheet) { LinearIssuesSheet(issues: linearIssues) }
@@ -1227,7 +1272,7 @@ struct TaskChat: View {
         }
         .task(id: taskId) {
             linearIssues = []
-            setupOpen = await SetupChecklist.openCount(store.api, taskId: taskId)
+            setupOpen = await SetupChecklist.progress(store.api, taskId: taskId)
         }
         .task(id: "\(taskId):\(events.count)") {
             guard let api = store.api else { return }
@@ -1367,6 +1412,19 @@ struct TaskChat: View {
         let back = QueuedEdit.restore(raw, events: events, eventId: eventId)
         if let q = back.quote { quote = q }
         return files.restore(back.text + back.files, api: store.api)
+    }
+
+    /// Edit a reply kept as "Not sent" (MessageOutbox): it leaves the outbox, and its text, quote and files go back
+    /// into the reply box, in front of what was typed since.
+    private func editKept(_ id: String) {
+        guard let raw = MessageOutbox.shared.edit(id) else { return }
+        Haptics.decide()
+        let text = takeBack(raw, eventId: MessageOutbox.prefix + id)
+        if !text.isEmpty {
+            let cur = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            draft = cur.isEmpty ? text : text + "\n\n" + draft
+        }
+        focused = true
     }
 
     /// Edit a queued message: takes it out of the queue and puts its text, quote and files back into the reply box.
@@ -1549,7 +1607,9 @@ struct TaskChat: View {
     /// The next page of earlier rows, when the oldest shown row is (nearly) on screen and no page is loading.
     private func loadEarlierIfNear() {
         guard !model.useLazyList else { return }
-        guard layout.spinnerNear, layout.pagingReady, layout.earlierAnchor == nil, hiddenRows > 0 else { return }
+        guard layout.spinnerNear, layout.pagingReady, layout.earlierAnchor == nil else { return }
+        // Every loaded row shows: the chat before the loaded page comes from the server (ChatModel.page).
+        guard hiddenRows > 0 else { return model.loadWhole() }
         layout.earlierAnchor = visibleRows.first?.id
         shown += Self.pageSize
     }
@@ -1643,6 +1703,14 @@ struct TaskChat: View {
         return CardFold.folded(card: id, sent: sentAfterCard, fold: cardFold, opened: cardOpened.map { (id: $0, n: cardOpenedAt) })
     }
 
+    /// The open card folded to one row at the end of the chat (FoldedOpenCard): the card's fold icon and title, "Show
+    /// card"; a decision stack its list icon and title.
+    private func foldedOpenCard(_ open: @escaping () -> Void) -> FoldedOpenCard {
+        if let a = focusedAsk { return FoldedOpenCard(card: a, open: open) }
+        if let st = d.dockStack { return FoldedOpenCard(stackTitle: st.title, open: open) }
+        return FoldedOpenCard(card: dockProposal ?? dockDone, open: open)
+    }
+
     /// What the line back to the card says.
     private var dockLineText: String {
         if let a = focusedAsk { return a.question ?? tr("Needs you") }
@@ -1693,7 +1761,8 @@ struct TaskChat: View {
                         targetField: model.cardTarget?.field,
                         pointTarget: { t in withAnimation(.snappy) { model.cardTarget = t } },
                         setDraft: { text in draft = text },
-                        pickText: { text, note in HardwareKeyboard.shared.tapped("option"); if send(text, askId: a.id, note: note) { decided(tr("Sent")) } })
+                        pickText: { text, note in HardwareKeyboard.shared.tapped("option"); if send(text, askId: a.id, note: note) { decided(tr("Sent")) } },
+                        typing: focused, api: store.api, micShown: store.me?.micShown != false)
                 .id(a.id)
         } else if let st = d.dockStack {
             StackDockCard(event: st, pick: { c, k, note, skip in try await stackPick(st, c, k, note: note, skip: skip) },
@@ -1716,10 +1785,17 @@ struct TaskChat: View {
         } else if let p = dockProposal {
             SuggestBar(event: p, pick: { i in pickProposal(p, i) }, setTick: { on in setCardTick(p, on) }, fromName: store.personName(p.proposal?.from))
         } else if let d = dockDone {
-            DockDoneCard(event: d, canArchive: canArchive && task?.status != "archived", archiveLabel: task?.archiveLabel ?? "Archive", note: hasNote, // i18n-ignore: the English key; DockDoneCard shows it through ArchiveWord.shown
-                         archive: { HardwareKeyboard.shared.tapped("archive"); archive() }, next: { i in pickNext(i, d) }, nextMany: { idx in pickNextMany(idx, d) },
+            DockDoneCard(event: d, canArchive: canArchive && task?.status != "archived", archiveLabel: task?.archiveLabel ?? "Archive", // i18n-ignore: the English key; DockDoneCard shows it through ArchiveWord.shown
+                         archive: { HardwareKeyboard.shared.tapped("archive"); archive() }, next: { i in pickNext(i, d) }, nextMany: { idx, note in pickNextMany(idx, d, note: note) },
                          tick: { i, done in tickTodo(i, done) }, explain: { i, text in explain(d.id, i, text) },
-                         remind: own ? { i in let s = d.nextSteps?[safe: i]; remindFrom(["step": i], at: s?.at, atMs: s?.atMs) } : nil)
+                         remind: own ? { i in let s = d.nextSteps?[safe: i]; remindFrom(["step": i], at: s?.at, atMs: s?.atMs) } : nil,
+                         target: model.cardTarget?.card,
+                         setTarget: { t in withAnimation(.snappy) { model.cardTarget = t }; focused = true },
+                         clearTarget: { card in
+                             guard card == nil || model.cardTarget?.card == card else { return }
+                             withAnimation(.snappy) { model.cardTarget = nil }
+                         },
+                         boxEmpty: draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.ready.isEmpty)
                 .id(d.id)
         }
     }
@@ -1851,19 +1927,25 @@ struct TaskChat: View {
     }
 
     /// A question on a stack card or one of its options (CardQA.swift): the agent answers into the card; the card
-    /// waits at the end of the queue meanwhile (Stacks.queue).
-    private func stackAsk(_ st: ChatEvent, _ c: StackCard, _ text: String, _ index: Int?) async throws {
-        guard let api = store.api else { return }
+    /// waits at the end of the queue meanwhile (Stacks.queue). Instructions on the whole card the server decides it
+    /// with (`decided`, Skip with the text as its note): true, and Undo like after a pick.
+    private func stackAsk(_ st: ChatEvent, _ c: StackCard, _ text: String, _ index: Int?) async throws -> Bool {
+        guard let api = store.api else { return false }
         if store.offline { throw APIError.viewOnly }
         var body: [String: Any] = ["stack": st.id, "card": c.id, "text": text]
         if let index { body["index"] = index }
         let (code, reply) = try await api.stackAction(taskId, "stack-ask", body: body)
+        let decided = code != 409 && reply.decided == true
         if let snap = reply.stack {
-            model.patchStack(st.id, title: snap.title, cards: snap.cards, closed: .some(snap.closed))
+            model.patchStack(st.id, title: snap.title, cards: snap.cards, closed: .some(snap.closed), settled: decided ? c.id : nil)
         } else {
             _ = await load()
         }
         if code == 409 { throw APIError.http(409, reply.error ?? "") }
+        if decided {
+            store.show(tr("Decided {card}: {label}", ["card": c.id, "label": tr("Instructions only")]), undo: { Task { _ = try? await stackUndo(st, c) } }, reopen: nil, icon: "checkmark")
+        }
+        return decided
     }
 
     private func stackUndo(_ st: ChatEvent, _ c: StackCard) async throws -> String {
@@ -2177,9 +2259,7 @@ struct TaskChat: View {
                     .transition(.opacity)
             }
             // The files, typed text and live on-device dictation preview stay in view while recording and transcribing.
-            AttachmentChips(files: files) { n in
-                draftBox.text = ImageRefRules.insertRef(draftBox.text, n)
-            }
+            AttachmentChips(files: files)
             if voice.phase == .idle, let t = task, t.status != "archived", t.incognito != true, store.developer {
                 HStack(spacing: 8) {
                     ModelTrigger(task: t) { showModels = true }
@@ -2299,6 +2379,7 @@ struct TaskChat: View {
                     .disabled(sending || dictation.busy || files.uploading)
                     .accessibilityLabel(tr("Send"))
                     .accessibilityIdentifier("composer-send")
+                    .accessibilityValue(model.sendTrace)
                 }
             }
             .animation(Motion.tap, value: voice.phase)
@@ -2438,8 +2519,9 @@ struct TaskChat: View {
             // effect from the next message (server/routes/tasks.ts).
             Section {
                 ForEach(places) { p in
-                    Button { move(to: p, t) } label: {
-                        if p.id == (t.place ?? "mac") { Label(p.name, systemImage: "checkmark") } else { Text(p.name) }
+                    // Ticked by the menu while it is the current one; each with its kind icon (IconCells PlaceItem.symbol).
+                    Toggle(isOn: Binding(get: { p.id == (t.place ?? "mac") }, set: { if $0 { move(to: p, t) } })) {
+                        Label(p.name, systemImage: p.symbol)
                     }
                 }
             } header: { Text(tr("Runs on")) }
@@ -2605,8 +2687,9 @@ struct TaskChat: View {
     }
 
     /// Several next steps at once: the "here" ones go on in this task as one message; each "new" one starts its own task.
-    /// This task stays open, also when every pick was a new task.
-    private func pickNextMany(_ idx: [Int], _ done: ChatEvent) {
+    /// This task stays open, also when every pick was a new task. `note`: the text the reply box sent to the done card
+    /// (Question or instructions with ticked steps); the box is already empty, a failed send gives it back.
+    private func pickNextMany(_ idx: [Int], _ done: ChatEvent, note: String? = nil) {
         guard let steps = done.nextSteps else { return }
         let picks = idx.filter { $0 >= 0 && $0 < steps.count }
         guard !picks.isEmpty else { return }
@@ -2614,13 +2697,14 @@ struct TaskChat: View {
         let id = taskId
         let st = store
         var body: [String: Any] = ["indices": picks]
-        let box = draft
-        if let n = noteText { body["note"] = n; draft = "" }
+        let given = note.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        let box = given ?? draft
+        if let n = given { body["note"] = n } else if let n = noteText { body["note"] = n; draft = "" }
         repliedCards.insert(done.id)
         Haptics.decide()
         Task {
             if await st.run(id, "next", body: body, patch: allNew ? TaskPatch() : .reply("continue")) {
-                if body["note"] != nil { files.clear() }
+                if body["note"] != nil, given == nil { files.clear() }
             } else {
                 Haptics.error()
                 repliedCards.remove(done.id)
@@ -2683,7 +2767,7 @@ struct TaskChat: View {
         let id = taskId
         let s = store
         if let side = task, side.sideOf != nil { archiveSide(side); return }
-        let note = task?.isWorkflow == true ? tr("Back in Scheduled") : tr("Archived")
+        let note = task?.isStandingBot == true ? tr("Back in Bots") : task?.isWorkflow == true ? tr("Back in Scheduled") : tr("Archived")
         Haptics.decide()
         Task { await s.run(id, "archive") }
         if next != nil {
@@ -2792,6 +2876,7 @@ struct TaskChat: View {
 
     /// Send while you dictate: first the full transcription and clean-up, then that text goes out (never the raw live text).
     private func sendDraft() async {
+        trace("tap")
         if dictation.state == .recording || dictationJobs.working(taskId) { return sendDictated() }
         if dictation.busy {
             sending = true
@@ -2799,18 +2884,31 @@ struct TaskChat: View {
             draft = dictation.boxText(said)
             sending = false
         }
-        // A card's target (CardTarget): the text goes to the card, not as a message. A refusal puts it back in the box.
+        // A card's target (CardTarget): the text goes to the card, not as a message. A refusal puts it back in the box;
+        // `.message` (a done card with no step ticked) sends it below as a plain message (web Chat.tsx send()).
         if let target = model.cardTarget {
             let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty {
+                let box = draft
                 draft = ""
                 Haptics.send()
-                if await target.send(text) {
-                    // Only the target it sent to: a form's next field (a new target of the same card) stays.
-                    if model.cardTarget?.token == target.token { withAnimation(.snappy) { model.cardTarget = nil } }
-                } else {
+                let took = await target.send(text)
+                trace("target \(took)")
+                if took == .kept {
                     restoreTargetDraft(text)
+                    return
                 }
+                // Only the target it sent to: a form's next field (a new target of the same card) stays.
+                if model.cardTarget?.token == target.token { withAnimation(.snappy) { model.cardTarget = nil } }
+                if took == .taken { return }
+                // The card took nothing: the text goes out below as a normal message. It goes out as it was taken
+                // (`box`), not read back from the reply box: the field can still write its own empty text back to it.
+                let since = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                let out = since.isEmpty ? box : box + "\n" + since
+                draft = out
+                let ok = send(out, askId: focusedAsk?.id, attach: true)
+                if !ok, draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { draft = out }
+                trace("send \(ok)")
                 return
             }
         }
@@ -2820,7 +2918,15 @@ struct TaskChat: View {
             if let command = ChatHistory.local(text, list) { choose(command); return }
         }
         // The box answers the focused card of the dock (docs/cards.md §1), never silently the newest one.
-        send(draft, askId: focusedAsk?.id, attach: true)
+        let ok = send(draft, askId: focusedAsk?.id, attach: true)
+        trace("send \(ok) offline=\(store.offline) api=\(store.api != nil)")
+    }
+
+    /// Debug builds: the Send button's accessibility value says what the last Send did (UI tests read it).
+    private func trace(_ step: String) {
+        #if DEBUG
+        model.sendTrace = step == "tap" ? step : model.sendTrace + "; " + step
+        #endif
     }
 
     /// `attach`: the box's attachments go with it (a card's answer button sends only its text). True when it was sent.
@@ -2841,11 +2947,16 @@ struct TaskChat: View {
         #endif
         // Show the reply at once and empty the box; the Mac's chat replaces it when it has the reply.
         let mode = "continue"
-        let local = ChatEvent(id: Self.localPrefix + UUID().uuidString, at: Date().timeIntervalSince1970 * 1000, kind: "user", text: t, by: "person", mode: mode, person: store.me?.person)
+        let reply = note == nil ? t : typed
+        // Kept on this phone until the service has it (MessageOutbox): a send without an answer stays "Not sent" and goes
+        // out again by itself after the reconnect, with the same Idempotency-Key. Its bubble meanwhile is `local` (same id).
+        let kept = MessageOutbox.shared.add(taskId: taskId, text: t, reply: reply, mode: mode, askId: askId, note: note,
+                                            after: events.map(\.at).max() ?? -1, person: store.me?.person, sid: store.pairing?.id)
+        let local = ChatEvent(id: Self.localPrefix + kept.id, at: kept.at, kind: "user", text: t, by: "person", mode: mode, person: store.me?.person)
         let fromBox = note != nil || typed == draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let boxText = note != nil ? draft : typed
-        // The card it answers, and the open done card (it ends with any reply).
-        let answers = [askId, dockDone?.id].compactMap { $0 }
+        // The card it answers, any open bug-report offer superseded by a direct reply, and the open done card (it ends with any reply).
+        let answers = [askId, askId == nil && dockProposal?.proposal?.kind == "bug" ? dockProposal?.id : nil, dockDone?.id].compactMap { $0 }
         // No animation: the card moves from the bottom into the chat and the reply appears below it in one step.
         outbox.append(Outgoing(event: local, before: replyCount))
         repliedCards.formUnion(answers)
@@ -2859,15 +2970,26 @@ struct TaskChat: View {
         let takenFiles = files.take(sentFiles)
         error = nil
         // The network runs behind the screen: the reply is already in the chat, and a decision moves on at once.
-        let st = store, id = taskId, reply = note == nil ? t : typed
+        let st = store, id = taskId
         Task {
             do {
                 // In the task's send order: it waits for a voice message sent before it (SendOrder in VoiceOutbox.swift).
-                try await SendOrder.run(id) { try await st.mutate(id, .reply(mode)) { try await api.reply(id, text: reply, mode: mode, askId: askId, note: note) } }
+                try await SendOrder.run(id) { try await st.mutate(id, .reply(mode)) { try await api.reply(id, text: reply, mode: mode, askId: askId, note: note, key: kept.key) } }
+                MessageOutbox.shared.remove(kept.id)
                 if let i = outbox.firstIndex(where: { $0.id == local.id }) { outbox[i].accepted = true }
                 await load()
                 await st.refresh()
+            } catch let error where OutboxRules.noAnswer(error) {
+                // No answer within the request rule's budget (the service may have it or not): it stays in the chat as
+                // "Not sent" with Retry and Edit, kept on this phone, and goes out again once the connection is back.
+                // Its text, quote and files are in the kept message, so the box stays as it is.
+                MessageOutbox.shared.failed(kept.id)
+                outbox.removeAll { $0.id == local.id }
+                repliedCards.subtract(answers)
+                Haptics.error()
+                if st.task(id) != nil, moved { st.notice = tr("Not sent: {error}", ["error": error.localizedDescription]) }
             } catch {
+                MessageOutbox.shared.remove(kept.id)
                 // Not sent: take it out of the chat and put the text back into the box. When the screen already
                 // moved on to the next task, say so there.
                 outbox.removeAll { $0.id == local.id }
@@ -3018,6 +3140,8 @@ struct EventView: View {
     var notSent: String? = nil
     var retry: (() -> Void)? = nil
     var discard: (() -> Void)? = nil
+    /// A text reply kept as "Not sent" (MessageOutbox): its text back into the reply box.
+    var edit: (() -> Void)? = nil
     /// Reply to this message (its long-press menu): nil when it cannot be quoted.
     var reply: (() -> Void)? = nil
     /// A tap on the quote a reply carries: the chat shows the quoted message.
@@ -3079,7 +3203,8 @@ struct EventView: View {
                     // Elements picked in the preview (Previews.swift): a short list under the text, never the block the agent reads.
                     let picked = PickedBlock.split(split.body)
                     let msg = (body: picked.body, files: whole.files, refs: whole.refs)
-                    let shown = split.quote == nil ? msg.body : msg.body.trimmingCharacters(in: .whitespacesAndNewlines)
+                    // Images show as tiles under the text; "[image #n]" labels (older messages) are left out of it.
+                    let shown = ImageRefRules.strip(msg.body)
                     let media = Media.unique(msg.files.filter(Media.isMedia) + Media.inText(shown))
                     if let v = event.voice {
                         if let q = split.quote { quoteBlock(q) }
@@ -3088,9 +3213,7 @@ struct EventView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             if let q = split.quote { quoteBlock(q) }
                             if !shown.isEmpty {
-                                Group {
-                                    if msg.refs.isEmpty { Text(Markdown.inline(shown)) } else { RefText(text: shown, refs: msg.refs, paths: media) }
-                                }
+                                Text(Markdown.inline(shown))
                                 .selectableUnless(reply != nil || fork != nil || rewind != nil || onReact != nil)
                             }
                         }
@@ -3118,7 +3241,7 @@ struct EventView: View {
                         .buttonStyle(.plain)
                         .accessibilityHint(tr("Show the agent's answer"))
                     }
-                    if let notSent { VoiceNotSent(message: notSent, retry: retry, discard: discard) }
+                    if let notSent { VoiceNotSent(message: notSent, retry: retry, discard: discard, edit: edit) }
                     if event.queued == true, !sending { QueuedBar(sendingNow: sendingNow || event.sendingNow == true, liveQueue: liveQueue, busy: busy, editing: editingQueued, sendNow: sendNow, edit: editQueued, cancel: cancelQueued) }
                 }
                 .opacity(sending ? 0.55 : 1)
@@ -3202,7 +3325,7 @@ extension EventView: Equatable {
             && a.canReact == b.canReact && a.speaking == b.speaking
             && (a.sendNow == nil) == (b.sendNow == nil) && (a.editQueued == nil) == (b.editQueued == nil) && (a.cancelQueued == nil) == (b.cancelQueued == nil)
             && (a.voiceCancel == nil) == (b.voiceCancel == nil) && (a.voiceRetry == nil) == (b.voiceRetry == nil)
-            && (a.retry == nil) == (b.retry == nil) && (a.discard == nil) == (b.discard == nil)
+            && (a.retry == nil) == (b.retry == nil) && (a.discard == nil) == (b.discard == nil) && (a.edit == nil) == (b.edit == nil)
             && (a.fork == nil) == (b.fork == nil) && (a.rewind == nil) == (b.rewind == nil)
             && (a.reply == nil) == (b.reply == nil) && (a.showQuote == nil) == (b.showQuote == nil)
             && a.canActNotice == b.canActNotice && (a.onNoticeAction == nil) == (b.onNoticeAction == nil)
@@ -4198,7 +4321,7 @@ private extension TaskChat {
     }
 
     func forkAction(_ e: ChatEvent) -> (() -> Void)? {
-        guard editable, task?.incognito != true, ChatHistory.message(e) else { return nil }
+        guard editable, task?.incognito != true, task?.channel == nil, ChatHistory.message(e) else { return nil }
         return { branch(e.id) }
     }
 

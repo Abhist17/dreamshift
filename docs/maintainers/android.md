@@ -74,7 +74,7 @@ then the app installs as an APK from the GitHub Actions run and works without pu
 - Task list: Chats splits into "Needs you · n" and "Working · n" while something works; swipe left archives (To
   Scheduled for a scheduled chat, Unarchive in Archived), swipe right reminds in 1 hour (Unremind in Later), both with Undo
   in the toast, and a long press shows the same as a menu (owner's tasks only); pull to refresh; shadow rows on the
-  first load and an "Updating…" line while the list is read after coming to the front.
+  first load and, while the list is read after coming to the front, a small sync mark once it takes longer than 800 ms (`ListStatus.kt`).
 - Chat menu: Later › At… (date, then time), Unremind, Compact session (a Claude session while idle), Runs on (the
   places but Auto, when there is a choice; never incognito). A queued message shows Queued · Send now · Cancel. A Bot's
   chat starts with its tiles (Outcome, Shipped, Spend, Next; a tap opens its Bot sheet). Rules in `ui/ChatExtras.kt`
@@ -125,8 +125,8 @@ then the app installs as an APK from the GitHub Actions run and works without pu
 - Dictation: the text from `/api/dictate` goes through `/api/dictate/cleanup` (the raw text wins when that fails).
   Live text (Android 13 and later): while recording, the phone's own speech recognizer gets the same audio through a
   pipe (`EXTRA_AUDIO_SOURCE`, on-device when the phone has it) and shows what it hears above the recording bar; only a
-  preview, the text that goes in still comes from the server. Language: German + English (the phone's language, German
-  or English), German or English. Older phones show no preview.
+  preview, the text that goes in still comes from the server. Language: the phone's language (when it is German,
+  Spanish or French, else English), German, English, Spanish or French. Older phones show no preview.
 - Usage: Claude accounts in their order with badges (In use, Limited, Skipped, Token rejected), "N chats running",
   when checked, pull to check now, "+" to add one; the other providers grouped by vendor with their model groups.
 - Offline: when the Dreamshift does not answer, the app shows what it has and sends nothing ("Offline · view only").

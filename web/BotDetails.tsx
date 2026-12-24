@@ -412,7 +412,7 @@ function GoalDetailView({
           )}
           <span className="bento-badge bento-outline">
             <I.history />
-            {tr("{n} readings", { n: valid.length })}
+            {valid.length === 1 ? tr("1 reading") : tr("{n} readings", { n: valid.length })}
           </span>
         </div>
         <GoalDetailChart goal={goal} />
@@ -919,6 +919,8 @@ function ProfileEditView({ task, onBack }: { task: Task; onBack: () => void }) {
                 aria-label={c.id === "orange" ? "amber" : c.id || tr("Default")}
                 aria-pressed={active}
                 className={`bento-sw rim-v-c${active ? " on" : ""}`}
+                // The Bot's own color (data, not a tone): set on the swatch itself, as the design audit expects of a data color.
+                style={{ background: "var(--rim-c-face)" }}
                 data-c-color={c.id || undefined}
                 onClick={() => setColor(c.id)}
               />

@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type SecretLevel, type SecretRow, type SecretUse, type SecretsPage as Page } from "./api.ts";
 import { ConnectorLogo } from "./ConnectorCatalog.tsx";
-import { entryOf, type CatalogEntry } from "./connectorCatalog.ts";
+import { useCatalogPage } from "./catalogstore.ts";
 import { SetTitle } from "./Settings.tsx";
 import type { SettingsId } from "./Settings.tsx";
 import { Badge, Button, Highlight, Kbd, Notice, SearchEmpty, SearchField, Segmented, SkeletonRows } from "./ui.tsx";
@@ -20,6 +20,7 @@ import { ago } from "./md.tsx";
 import { NEW_SECRET, OPEN_SECRET, takePendingSecret } from "./secretlink.tsx";
 import { checkNote, matches, partOf, sortSecrets, usedLabel } from "./secretlist.ts";
 import { useT } from "./i18n.ts";
+import { firstChar } from "./team.ts";
 import { useConfirm } from "./ConfirmDialog.tsx";
 import { I } from "./icons.tsx";
 
@@ -47,18 +48,25 @@ function checkText(r: SecretRow, tr: Tr): { tone: "ok" | "bad" | "wait" | "muted
   return { tone: "ok", text, icon: <I.check />, tip: text };
 }
 
-/** The catalog entry behind a "Used by" entry, for its logo: a connector or model provider by its id, a messenger by
- *  its page, voice by the service's name. */
-function entryForUse(u: SecretUse): CatalogEntry | null {
-  if (u.kind === "messenger") return entryOf(u.to);
-  if (u.kind === "voice") return entryOf((u.label.split("›").pop() ?? "").trim().replace(/\s+/g, ""));
-  if (u.kind === "agent") return entryOf(u.label.split(" ")[0]);
-  return u.id ? entryOf(u.id) : null;
+/** The name behind a "Used by" entry, for its logo from the catalog (catalogstore.ts): a connector or model provider by
+ *  its id, a messenger by its page, voice by the service's name. */
+function nameForUse(u: SecretUse): string {
+  if (u.kind === "messenger") return u.to;
+  if (u.kind === "voice") return (u.label.split("›").pop() ?? "").trim().replace(/\s+/g, "").toLowerCase();
+  if (u.kind === "agent") return u.label.split(" ")[0].toLowerCase();
+  return u.id ?? "";
+}
+
+/** A connector's title by its name, from the catalog (HubSpot, not hubspot). */
+function useTitleOf() {
+  const looks = useCatalogPage().looks;
+  return (name: string) => looks.get(name)?.title;
 }
 
 /** The row's "Used by" column: up to three logos (+n), or a terminal for keys only agents and scripts use. */
 function UsedCell({ r }: { r: SecretRow }) {
   const tr = useT();
+  const titleOf = useTitleOf();
   if (!r.usedBy.length)
     return (
       <span className="sec-used">
@@ -70,17 +78,17 @@ function UsedCell({ r }: { r: SecretRow }) {
   const shown = r.usedBy.length > 3 ? r.usedBy.slice(0, 2) : r.usedBy;
   const rest = r.usedBy.slice(shown.length);
   return (
-    <span className="sec-used" aria-label={tr("Used by {list}", { list: r.usedBy.map((u) => usedLabel(u, tr)).join(", ") })}>
+    <span className="sec-used" aria-label={tr("Used by {list}", { list: r.usedBy.map((u) => usedLabel(u, tr, titleOf)).join(", ") })}>
       {shown.map((u) => {
-        const label = usedLabel(u, tr);
+        const label = usedLabel(u, tr, titleOf);
         return (
           <span key={`${u.kind}-${u.label}`} className="sec-logo" data-tip={label}>
-            <ConnectorLogo name={(u.label.split("›").pop() ?? u.label).trim()} entry={entryForUse(u)} />
+            <ConnectorLogo name={nameForUse(u)} title={(u.label.split("›").pop() ?? u.label).trim()} />
           </span>
         );
       })}
       {rest.length > 0 && (
-        <span className="sec-more" data-tip={rest.map((u) => usedLabel(u, tr)).join(", ")}>
+        <span className="sec-more" data-tip={rest.map((u) => usedLabel(u, tr, titleOf)).join(", ")}>
           +{rest.length}
         </span>
       )}
@@ -177,7 +185,7 @@ export function SecretsPage({ flash, onSection }: { flash: (text: string) => voi
       )}
       <div className={`sec-split ${wide && detail ? "with-detail" : ""}`}>
         <div className="sec-list">
-          <SearchField ref={filterRef} className="sec-filter" size="sm" value={q} onChange={setQ} placeholder={tr("Search API keys")} shortcut="/" />
+          <SearchField ref={filterRef} size="sm" value={q} onChange={setQ} placeholder={tr("Search API keys")} shortcut="/" />
           {!page && !error && (
             <div className="mgroup">
               <SkeletonRows variant="settings" rows={4} label={tr("Loading…")} leading="icon" trailing="value" />
@@ -186,7 +194,7 @@ export function SecretsPage({ flash, onSection }: { flash: (text: string) => voi
           {!wide && creating && detail}
           {page && page.secrets.length === 0 && !creating && (
             <div className="mgroup">
-              <div className="mrow muted">{tr("No keys yet. Agents store keys here with “taskdesk secret set”, and connectors ask for theirs.")}</div>
+              <div className="mrow muted">{tr("No keys yet. Agents store keys here with “dreamshift secret set”, and connectors ask for theirs.")}</div>
             </div>
           )}
           {page && rows.length === 0 && page.secrets.length > 0 && <SearchEmpty query={q} things={tr("API keys")} onClear={() => {
@@ -210,7 +218,7 @@ export function SecretsPage({ flash, onSection }: { flash: (text: string) => voi
                       <div key={r.id} className={`sec-item ${on ? "on" : ""}`}>
                         <Button variant="ghost" className="sec-row" aria-expanded={on} onClick={() => (setOpen(on ? null : r.id), setCreating(false))}>
                           <span className="sec-mark" aria-hidden>
-                            {(r.title || r.name).charAt(0).toUpperCase()}
+                            {firstChar(r.title || r.name).toUpperCase()}
                           </span>
                           <span className="sec-names">
                             <span className={`sec-title ${r.title && r.title !== r.name ? "" : "mono"}`}><Highlight text={r.title || r.name} query={q} /></span>
@@ -297,6 +305,7 @@ function NewSecret({ page, onDone, flash }: { page: Page | null; onDone: (id?: s
 
 function SecretDetail({ row: r, page, wide, flash, reload, onClose, onSection }: { row: SecretRow; page: Page; wide: boolean; flash: (t: string) => void; reload: () => void; onClose: () => void; onSection: (id: SettingsId) => void }) {
   const tr = useT();
+  const titleOf = useTitleOf();
   const [shown, setShown] = useState<string | null>(null);
   const [replacing, setReplacing] = useState(!!r.missing);
   const [value, setValue] = useState("");
@@ -347,7 +356,7 @@ function SecretDetail({ row: r, page, wide, flash, reload, onClose, onSection }:
     <div className={`sec-detail ${wide ? "" : "inline"} td-enter`} role="group" aria-label={r.name}>
       <div className="sec-detail-head">
         <span className="sec-mark" aria-hidden>
-          {(r.title || r.name).charAt(0).toUpperCase()}
+          {firstChar(r.title || r.name).toUpperCase()}
         </span>
         <span className="sec-names">
           <span className="sec-detail-title">{r.title !== r.name ? r.title : r.name}</span>
@@ -395,7 +404,7 @@ function SecretDetail({ row: r, page, wide, flash, reload, onClose, onSection }:
           {r.usedBy.length === 0 && <span className="muted small sec-with-ico"><I.terminal />{tr("Agents and scripts")}</span>}
           {r.usedBy.map((u) => (
             <Button key={`${u.kind}-${u.label}`} variant="ghost" size="sm" className="secret-link" onClick={() => onSection(u.to as SettingsId)}>
-              {usedLabel(u, tr)} ›
+              {usedLabel(u, tr, titleOf)} ›
             </Button>
           ))}
         </span>

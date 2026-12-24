@@ -6,12 +6,18 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import dev.taskdesk.mobile.Attachments
 import dev.taskdesk.mobile.Cards
 import dev.taskdesk.mobile.Media
@@ -237,6 +243,8 @@ class ChatScenarioUiTest {
                 OpenAskCard(ask, noopActions(pick = { _, indices -> picked = indices }))
             }
         }
+        // Send is there before the first tick (greyed out), so a tick never moves the options.
+        compose.onNodeWithText("Send").assertIsDisplayed().assertIsNotEnabled()
         compose.onNodeWithText("Red").performClick()
         compose.onNodeWithText("Blue").performClick()
         compose.onNodeWithText("Send 2").assertIsDisplayed().performClick()
@@ -287,21 +295,25 @@ class ChatScenarioUiTest {
             }
         }
         compose.onNodeWithText("Canary: fill the form", substring = true).assertIsDisplayed()
-        // No inputs on the card: the reply box points at the first empty field, and each send moves to the next one.
+        // Since #5713 each row holds its own text field (a mic on its right) and the reply box below writes to the same
+        // value. The box points at the first empty field once the card is there.
         compose.waitForIdle()
         assertEquals("Field 1 of 2 · Workspace", box.target?.label)
-        box.send("ACME-71")
+        // Typed into the first field itself; its Next (Enter) moves the focus on, and the box follows to the second field.
+        val inputs = compose.onAllNodes(hasSetTextAction())
+        inputs[0].performTextInput("ACME-71")
+        inputs[0].performImeAction()
         compose.waitForIdle()
         assertEquals("Field 2 of 2 · Code", box.target?.label)
         compose.onNodeWithText("ACME-71").assertIsDisplayed()
-        // A tap on a filled row moves the box back there with its value to edit.
-        compose.onNodeWithText("ACME-71").performClick()
+        // Focusing a filled row points the box back at it.
+        inputs[0].performSemanticsAction(SemanticsActions.RequestFocus)
         compose.waitForIdle()
         assertEquals("Field 1 of 2 · Workspace", box.target?.label)
-        assertEquals("ACME-71", box.draft)
-        box.send("ACME-71")
+        inputs[1].performSemanticsAction(SemanticsActions.RequestFocus)
         compose.waitForIdle()
-        // After the last field a card without options sends every value at once.
+        assertEquals("Field 2 of 2 · Code", box.target?.label)
+        // The reply box writes the last field; after it a card without options sends every value at once.
         box.send("PIN-4092")
         assertTrue("Expected Workspace: ACME-71 in form reply, got: $sentAnswer", sentAnswer?.contains("Workspace: ACME-71") == true)
         assertTrue("Expected Code: PIN-4092 in form reply, got: $sentAnswer", sentAnswer?.contains("Code: PIN-4092") == true)
@@ -541,7 +553,7 @@ class ChatScenarioUiTest {
     }
 
     @Test
-    fun doneNextStepTickAndGoOn() {
+    fun doneNextStepRowStartsIt() {
         var nextPicked: List<Int>? = null
         val done = ChatEvent(
             id = "cn2",
@@ -554,9 +566,70 @@ class ChatScenarioUiTest {
                 OpenDoneCard(done, noopActions(next = { _, indices -> nextPicked = indices }))
             }
         }
+        // A tap on the row starts that step at once; the foot's main button starts the first step too.
         compose.onNodeWithText("Send the code").performClick()
-        compose.onNodeWithText("Go on").assertIsDisplayed().performClick()
         assertEquals(listOf(0), nextPicked)
+        nextPicked = null
+        compose.onNodeWithText("Start: Send the code").assertIsDisplayed().performClick()
+        assertEquals(listOf(0), nextPicked)
+    }
+
+    @Test
+    fun doneTickTwoStepsAndStartBoth() {
+        var nextPicked: List<Int>? = null
+        val done = ChatEvent(
+            id = "cn3",
+            kind = "done",
+            summary = "two steps",
+            nextSteps = listOf(
+                NextStep(label = "Write the tests", kind = "here", reply = "tests"),
+                NextStep(label = "Open the PR", kind = "here", reply = "pr"),
+            ),
+        )
+        compose.setContent {
+            DreamshiftTheme {
+                OpenDoneCard(done, noopActions(next = { _, indices -> nextPicked = indices }))
+            }
+        }
+        val boxes = compose.onAllNodes(androidx.compose.ui.test.isToggleable())
+        boxes[0].performClick()
+        boxes[1].performClick()
+        compose.onNodeWithText("Start 2 steps").assertIsDisplayed().performClick()
+        assertEquals(listOf(0, 1), nextPicked)
+    }
+
+    @Test
+    fun doneInstructionsWithNothingTickedIsAPlainMessage() {
+        var noted: Pair<List<Int>, String>? = null
+        val done = ChatEvent(
+            id = "cn4",
+            kind = "done",
+            summary = "instructions",
+            nextSteps = listOf(NextStep(label = "Write the tests", kind = "here", reply = "tests")),
+        )
+        val box = TestBox()
+        compose.setContent {
+            DreamshiftTheme {
+                OpenDoneCard(done, CardActions(
+                    pick = { _, _ -> }, explain = { _, _, _ -> }, remindOption = { _, _ -> }, remindStep = {}, run = { _, _ -> },
+                    next = { _, _ -> }, todo = { _, _ -> }, archive = {}, openUrl = {},
+                    nextNote = { _, indices, note -> noted = indices to note },
+                ), link = box.link)
+            }
+        }
+        compose.onNodeWithText("Question or instructions").performClick()
+        compose.waitForIdle()
+        assertEquals("Question or instructions · Done", box.target?.label)
+        // Nothing ticked: the card takes nothing and the reply box sends the text as a normal message.
+        assertTrue(box.target!!.asMessage())
+        // With a step ticked the text starts it as its note.
+        compose.onAllNodes(androidx.compose.ui.test.isToggleable())[0].performClick()
+        compose.waitForIdle()
+        assertEquals(false, box.target!!.asMessage())
+        box.send("use vitest")
+        compose.waitForIdle()
+        assertEquals(listOf(0) to "use vitest", noted)
+        assertEquals(null, box.target)
     }
 
     @Test

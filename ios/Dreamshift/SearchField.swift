@@ -9,12 +9,20 @@ struct SearchField: View {
     /// "Search <things>": "Search to-dos", "Search 214 services".
     let prompt: String
     let onSearch: (() -> Void)?
+    /// A field inside a scrolling list (the connector catalog) leaves the screen while the person scrolls its results:
+    /// there it keeps its text when it disappears (a tab switch still clears it).
+    let keepsText: Bool
+    /// The list under the field updates and it takes a while (ListStatus `sync`): the small sync mark at the field's
+    /// end, where Clear sits once there is text. Quiet, and it never moves the page's title or buttons.
+    var syncing = false
     @FocusState private var focused: Bool
     @ObservedObject private var reset = SearchReset.shared
 
-    init(text: Binding<String>, prompt: String, onSearch: (() -> Void)? = nil) {
+    init(text: Binding<String>, prompt: String, keepsText: Bool = false, syncing: Bool = false, onSearch: (() -> Void)? = nil) {
         _text = text
         self.prompt = prompt
+        self.keepsText = keepsText
+        self.syncing = syncing
         self.onSearch = onSearch
     }
 
@@ -50,8 +58,11 @@ struct SearchField: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tr("Clear search"))
+            } else if syncing {
+                SyncMark().transition(.opacity)
             }
         }
+        .animation(.easeOut(duration: 0.2), value: syncing)
         .padding(.leading, 10)
         .padding(.trailing, text.isEmpty ? 10 : 3)
         .frame(minHeight: 44)
@@ -64,7 +75,10 @@ struct SearchField: View {
             focused = false
             if !text.isEmpty { text = "" }
         }
-        .onDisappear { focused = false; text = "" }
+        .onDisappear {
+            focused = false
+            if !keepsText { text = "" }
+        }
     }
 }
 
@@ -78,10 +92,10 @@ extension View {
 
     /// The page's search field, pinned at the top on the page's background: rows never go under a blur or a dimming,
     /// and a drag on the list puts the keyboard away.
-    func pinnedSearch(_ text: Binding<String>, prompt: String, shows: Bool = true, onSearch: (() -> Void)? = nil) -> some View {
+    func pinnedSearch(_ text: Binding<String>, prompt: String, shows: Bool = true, syncing: Bool = false, onSearch: (() -> Void)? = nil) -> some View {
         safeAreaInset(edge: .top, spacing: 0) {
             if shows {
-                SearchField(text: text, prompt: prompt, onSearch: onSearch)
+                SearchField(text: text, prompt: prompt, syncing: syncing, onSearch: onSearch)
                     .padding(.horizontal, 16)
                     .padding(.top, 4)
                     .padding(.bottom, 8)

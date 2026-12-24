@@ -6,8 +6,8 @@
 // list, + adds one, ⋯ renames, recolours or removes them. Reminders fire on the server (server/todos.ts) as a push to
 // the phones; the open app shows a note (App.tsx `todo-due`).
 import { DatePick, TimePick } from "./DatePick.tsx";
-import { inOverlay } from "./typing.ts";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { inOverlay, ownEsc } from "./typing.ts";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "./i18n.ts";
 import { undoable } from "./undo.ts";
 import { api, type OwnTodo, type Task, type TodoFields, type TodoGroup } from "./api.ts";
@@ -86,7 +86,7 @@ type TodosProps = { tasks: Task[]; /** every task shown, to find the one an agen
  * `side`: the sidebar's row (counts, + new to-do), a click opens the page. `list`: the whole list (the page, the
  * phone's To-dos tab). `listen`: this one opens the editor on ⇧T (only one mounted copy may).
  */
-export function YourTodos({ tasks, all, onOpen, onTick, onError, mode, onPage, sel, listen = true }: TodosProps & { mode: "side" | "list"; onPage?: () => void; sel?: boolean; listen?: boolean }) {
+export const YourTodos = memo(function YourTodos({ tasks, all, onOpen, onTick, onError, mode, onPage, sel, listen = true }: TodosProps & { mode: "side" | "list"; onPage?: () => void; sel?: boolean; listen?: boolean }) {
   const tr = useT();
   const open = mode === "list";
   const [showDone, setShowDone] = useState(false);
@@ -389,7 +389,7 @@ export function YourTodos({ tasks, all, onOpen, onTick, onError, mode, onPage, s
       )}
     </div>
   );
-}
+});
 
 function NewGroupInput({ onDone, onError }: { onDone: (g: TodoGroup | null) => void; onError: (m: string) => void }) {
   const tr = useT();
@@ -430,7 +430,7 @@ function useDialogKeys(onClose: () => void, onSave?: () => void, onAgent?: () =>
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // An open date or time picker in the dialog handles its own keys (arrows, Enter, Escape closes only the picker).
-      if (inOverlay(e)) return;
+      if (inOverlay(e) || ownEsc(e)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         ref.current.onClose();
@@ -531,7 +531,7 @@ function TodoEditor({ row, groups, defaultGroup, onGroups, onOpenTask, agentTask
               ]}
             />
           ) : (
-            <Input className="todo-group-input" autoFocus placeholder={tr("Group name")} aria-label={tr("Group name")} value={newGroup} onChange={(e) => setNewGroup(e.target.value)} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setNewGroup(null))} />
+            <Input className="todo-group-input" data-own-esc autoFocus placeholder={tr("Group name")} aria-label={tr("Group name")} value={newGroup} onChange={(e) => setNewGroup(e.target.value)} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setNewGroup(null))} />
           )}
         </div>
       </div>

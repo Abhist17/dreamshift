@@ -76,7 +76,7 @@ What each app still needs (separate pieces of work):
 
 - **Desktop app (done, `electron/mesh.cjs`):** the helper is built into the app on every platform (`scripts/build-desktop.mjs --require-net` for Windows and Linux, `install.sh` on a Mac with Go; signed with the app; on Windows with its own version info, so it shows as "Dreamshift network" by Dreamshift). It is built with the tags of `mesh/cmd/taskdesk-net/build-tags` and opens no socket beyond loopback: no UDP of its own (its traffic to the server always goes through the server's relay, which runs on the server itself), no port mapping, no peer API listener. So Windows' firewall never asks about it; it asked before, and again after every update, since the rule is per path and every version lives in its own `app-<version>` folder (#1165). A build without the tags refuses to start; `TestListensOnLoopbackOnly` (CI "Dreamshift network (Go)") joins a network and fails on any listener beyond loopback. An invite link goes in on the start page (paste; File › Server › Add Server… on every computer, also the welcome tour's first screen, "I already have a server › Dreamshift is already on it", or a link pasted anywhere in the tour), as a `taskdesk://join` link (asks once before it switches the server; on a Mac `TASKDESK_JOIN='taskdesk://join?…' ./scripts/install.sh` opens it after the install), or as `TASKDESK_JOIN` in the app's environment (scripted installs, the CI check). It is the link the server's setup ends with (docs/deploy.md), so no device asks for an SSH login or host name. The app joins once with the key (never saved), keeps the node's state in `<user data>/mesh/<control host>/` (a join comes up in `<control host>.join/`, and only once it worked the old node logs out and the new folder takes the old one's place; a failed join leaves the old node as it was) and saves `{url, mesh: {control, target, port}}` in `server.json`: the proxy's port stays the same per server, so the page's own storage (drafts, this device's settings) survives a restart. On every start it runs the helper, loads `/?taskdesk-net=<secret>` and adds `X-Taskdesk-Net` to its own requests to the proxy (window, dictation, the computer channel of Windows and Linux, `computeragent.cjs`); the helper ends with the app. Back from sleep (`powerMonitor` `resume`) or when the computer's network comes back or changes (`watchNetwork`, `networkKey`), once the network is up, the app asks the server through the proxy twice (and does the same for every background server watcher's helper, `recoverWatchers`); when neither gets through (`probeAnswered`: proxy 502 with `X-Taskdesk-Net-Error` or timeout, not a real server HTTP error), it starts the helper again (`afterWake` in `mesh.cjs`, `recoverMesh` in `main.cjs`). If the internet works (`netReport` verdict `'server'`) and the helper stays on `meshroute` for 20 s (`createStuckTracker`), it restarts the helper too (at most once per 60 s), matching the phone apps' stuck-node rule: the node takes a sleep under 10 minutes for no change and waited on its connections of before the sleep until its control long poll's 120 s watchdog, whose clock stands still while the computer sleeps, so the server stayed out of reach for up to two minutes after every wake; a new helper is through in seconds, and the connections of the window and the computer channel end with the old one and come back at once. On a Mac the local service's computer channel (`server/macagent.ts`) goes through the app's proxy too: the app writes `mesh-live.json` (address and secret, 0600) next to `server.json` while it runs (`meshHeaders` in `server/linkedserver.ts`), on every platform, with the SSH forward, the server's name and the Chrome relay's port for the kit (below, "Your Chrome and the other ways in"). The check: `scripts/mesh-desktop-check.sh` (CI "Desktop app (Linux)": a whole network on the runner, `mesh/internal/desktopcheck`, the packaged app joins, opens the server as the person who joined, refuses a used code, and joins again as a second person: the old node logs out and the server sees the new person).
 - **iPhone app (done):** `scripts/mesh-ios.sh` builds `mesh/mobile` with gomobile into `ios/DreamshiftNet.xcframework` (Go of `mesh/go.mod`, downloaded and checked by SHA-256; gomobile and gobind are tool dependencies of `mesh/go.mod`; run before xcodegen in CI, Xcode Cloud and `mobile-install.sh`). The pairing screen and the `taskdesk://` handler take `taskdesk://join?control&target&key&token` (Settings › Environments › Add › Add phone); the key stays in the Keychain only until the first start. `ios/Dreamshift/MeshNet.swift` runs the node (state in Application Support, not backed up): every API call, picture and the live view's WebSocket go to `http://127.0.0.1:<port>` with `X-Taskdesk-Net` (ATS exception for 127.0.0.1); it stops in the background and the next request starts it again (also a notification button's). Push goes through the relay as before. A change of the phone's network (`NWPathMonitor`: Wi-Fi to mobile data, another Wi-Fi, lost and back) is told to the running node (`mobile.NetworkChanged` with the interface that now carries the traffic, as the Tailscale app tells its own): it binds anew and finds its paths again while it keeps its proxy, port and secret, and the list and the open chat load at once (`MeshNet.changed`). A request that got no answer through it waits and goes out again by the rule of "Requests and the connection" (below), which also says when the node starts again (`MeshNet.restart`). `scripts/mesh-netswitch.sh` measures it in network namespaces (CI "Dreamshift network (Go)"): back about 2 s after a 2 s gap when told, 4 to 6 s untold, 5 s plus the gap for a stop and start.
-- **Android app (done):** the `.aar` (`scripts/mesh-android.sh`), the pairing screen takes the invite link, `Api` goes to the proxy with the header, the node runs while the app is in front (docs/android.md, "The Dreamshift network"). A change of the default network (`registerDefaultNetworkCallback`) is told to the running node with its interface and gateway (the Go node sees nothing of Android's network by itself and would look again only after 10 minutes); requests wait and go out again by the same rule as the iPhone's ("Requests and the connection", below; `MeshNode.networkChanged`, `MeshNode.restart`, `Api.sendRaw`).
+- **Android app (done):** the `.aar` (`scripts/mesh-android.sh`), the pairing screen takes the invite link, `Api` goes to the proxy with the header, the node runs while the app is in front (docs/android.md, "The Dreamshift network"). A change of the default network (`registerDefaultNetworkCallback`) is told to the running node with its interface and gateway, one report at a time in the order the phone gave them (the Go node sees nothing of Android's network by itself and would look again only after 10 minutes); requests wait and go out again by the same rule as the iPhone's ("Requests and the connection", below; `MeshNode.networkChanged`, `MeshNode.restart`, `Api.sendRaw`).
 
 ## Your Chrome and the other ways in (desktop app)
 
@@ -91,20 +91,39 @@ Besides its own window, a computer reaches the server in four more ways. Each go
 
 Not yet over the Dreamshift network: the server browser's live video (WebRTC needs a TURN path through the network; the live view's JPEG pictures work).
 
-## Requests and the connection (phone apps)
+## Requests and the connection (every app)
 
-One model for every request of the iPhone and Android apps. Before it, the
+One model for every request of the iPhone and Android apps, and for every change (a send, an action) of the web and
+desktop app (`web/connection.ts`, `change` in `web/api.ts`: the same budgets, failure kinds and waits; the browser
+cannot tell "refused" from "no answer", so a failed fetch counts as no answer unless the browser knows it is offline,
+and a proxy's 502/503/504 without the service's own error text counts as no answer too; it has no node to start). Before it, the
 apps failed fast and differently in each place: a send while the node started again after a return to the app or a
 network change showed "Cannot reach the server over the Dreamshift network", a new chat whose answer was lost showed
 "Not started" and, sent again with a new id, started twice (#984), one failed list load made the app view only, and
 each waiting request ran a failed node start again, each up to a minute.
 
+The web and desktop app's live connection (`/ws`) finds a dead path the same way the phones' stream does with its
+heartbeats, but faster: after 10 s without any message the window sends `{"type":"ping"}` and the service answers
+`{"type":"pong"}` at once (`server/index.ts`); no message within 10 s after it, the window drops the socket, makes
+itself view only and connects again (`web/liveprobe.ts`). Coming to the front, the network coming back and a send
+that got no answer ask at once, with the same 10 s (a shorter deadline dropped slow but working connections). The
+backoff of the next tries starts over only once the service answered on the new connection, so a service that stalls
+again and again is not asked every second. A dropped socket also ends the reads still waiting for an answer on the old
+path, and a connection that opens again ends those started while it was down (`abortStaleReads` in `web/api.ts`; a
+read whose answer is already coming stays); each goes out again once the window is connected, at most twice. Before,
+the window waited 50 s of silence (its old rule, kept for a service that does not answer pings).
+
 1. **One readiness state.** The node is stopped, starting, ready or recovering (requests got no answer a moment ago,
    or the phone's network just changed; `MeshNet.state`, `MeshNode.state()`). There is one start at a time, shared by
    every request that waits for it (`MeshNet.ensure`, `MeshNode.ensure`): a start that failed fails its waiters once
-   and the next request starts it again. A request waits for the start at most the time it has left.
+   and the next request starts it again. A request waits for the start at most the time it has left. One node runs
+   at a time, so a start for one saved server ends another's: while the app is in front only the current server's
+   node starts (`MeshNet.mayStart`, `MeshNode.mayStart`). A request of another saved server (a view or loop that still
+   holds the server the app was on before) fails with "another server is open in the app" instead; before this rule
+   two such requesters ended each other's node every few seconds and neither server ever connected. A join with a new
+   server's code (`takeOver`) and a notification's button in the background still start the other server's node.
 2. **Every request waits, then tries again by one rule.** `web/connection.cases.json` is the rule (iPhone
-   `ConnectionRules` in `ios/Dreamshift/Connection.swift`, Android `api/ConnectionRules.kt`; both run every case). A
+   `ConnectionRules` in `ios/Dreamshift/Connection.swift`, Android `api/ConnectionRules.kt`, web `web/connection.ts`; all three run every case). A
    request has a budget (a read 20 s, a send 30 s, longer when its own timeout is longer). A failure is one of:
    `refused` (nothing took the connection, e.g. the node's proxy is gone), `unreachable` (the proxy found no path to
    the server: its 502 says `X-Taskdesk-Net-Error: unreachable`), `noNetwork`, `start` (the node did not start) or
@@ -148,6 +167,30 @@ each waiting request ran a failed node start again, each up to a minute.
    writes to its own node on 127.0.0.1, so the heartbeats succeed until that node gives up the connection. At most 6
    streams per person bound these, and a phone's new stream ends its oldest one (`event: replaced`).
 
+### The outbox
+
+A send that got no answer within its budget (rule 2: the request may or may not have reached the service) stays in
+the chat as "Not sent" with Retry and Edit, and goes out again by itself once the connection is back; a refusal of the
+service (its own error answer) is not kept, its text goes back into the reply box as before. One rule for every app,
+`web/outbox.ts` with the cases of `web/outbox.cases.json` (iPhone `OutboxRules` in `ios/Dreamshift/Outbox.swift`,
+Android `OutboxRules.kt`; all three run every case):
+
+- **Kept on this device.** Each such message is kept with its whole request (method, path, body) and its
+  Idempotency-Key: the web in local storage (`outbox:v1`, `useOptimisticEvents` in `web/optimistic.ts`; several
+  windows each keep their own), the phones in a file of the app. A reload, a closed tab or an app restart brings it
+  back as "Not sent" in its chat.
+- **Never twice.** Before it goes out again, the task's chat is loaded after the connection came back, and a copy
+  settles it: a message of mine (the same `person` in a team task) with the same text, newer than the newest event the
+  chat had when it was sent (`after`, the service's clock); each copy settles one message, oldest first. The request
+  goes with its own key, so within the service's 15 minutes (rule 3) a send that did arrive is answered from the
+  service's memory and not run again; after that the copy in the chat is what keeps it from running twice.
+- **Once per connection.** It goes by itself when it is "Not sent", the connection is open, the chat was loaded since
+  and no try of it ran on this connection (it failed on it, or an automatic try ran): it waits for the next reconnect,
+  so it never loops. A message older than a day (`AUTO_RESEND_MS`) waits for the person's Retry. While it waits the
+  chat says "Sends when you are back online" under it.
+- **Voice messages** keep their own outbox on the phones (the recording first, then the message), which goes out again
+  by the same rule.
+
 What only a real phone shows: Wi-Fi to mobile data and back while a chat starts, a return after minutes in the
 background, a send right before leaving the app, airplane mode for 10 s then a send.
 
@@ -163,6 +206,7 @@ it names, behind the same login as Dreamshift itself, never public.
   it with `ui` open_local_browser; every app opens it in its local browser.
 - **Dev servers** (`server/devservers.ts`): on a server with the Dreamshift network the start call shares the server's
   port by itself and answers with the share link (the same link across restarts; it ends when the chat is archived).
+  The proxy reaches a shared port on `127.0.0.1` and, when that refuses, on `::1` (servers such as Vite listen only there).
 - **The desktop app** opens it at the share's own origin on its proxy, `http://<id>.share.localhost:<port>` (the
   local browser's webview gets the secret for those origins only, `withShareSecret` in `electron/mesh.cjs`). The proxy sends
   such a request to the server's own name with `X-Taskdesk-Share: <id>` (the server's node answers only its own names,
@@ -170,6 +214,12 @@ it names, behind the same login as Dreamshift itself, never public.
   `/s/<id>/` on its own origin (`web/netlinks.ts` `shareUrlHere`).
   A share link's own window (`openShareWindow` in `electron/main.cjs`) stays on the share (`staysInShare` in
   `electron/mesh.cjs`): a new window or a link to another site opens in the default browser.
+- **Cookies** (`proxyShare` in `server/meshshare.ts`, the same on web, the desktop app and the phones): a shared app
+  gets its own cookies back like in a normal browser, so a login in it stays. Every `Set-Cookie` of the app loses its
+  `Domain` (host-only, kept for the share's own origin alone: never Dreamshift's origin or another share), and the
+  `Cookie` header goes on without Dreamshift's own cookies (the proxy secret `X-Taskdesk-Net`, a sign-in's `tds_…`) and
+  never with the bearer token. The same-origin fallback `/s/<id>/` runs on Dreamshift's origin, whose jar every fallback
+  share would share: no cookies either way there.
 - **The phone apps** load a chat's files and a share's page from a loopback address of their own node, so the web
   view uses its own network stack (cache, `Range` for video, WebSockets, form posts, downloads) and the app adds only what
   a web view cannot send (`mesh/meshclient/preview.go`, gomobile `PreviewFiles`/`PreviewShare`):

@@ -84,6 +84,19 @@ test('a person’s job: fresh runs with every connector; the same cron again rep
   assert.ok(store.getEvents(t.id).some((e) => e.kind === 'activity' && e.text.startsWith('Scheduled 0 9 * * 1-5')));
 });
 
+test('New task’s Repeat is no forgotten monitor, also once the schedule tool changes it; a job the agent adds is', async () => {
+  const { activeNonBotJobs } = await import('./straycron.ts');
+  const t = store.createTask({ prompt: 'Summarize my inbox', cwd: dir, model: 'sonnet' });
+  // What POST /api/tasks does with `repeat` (routes/tasks.ts).
+  addJob(t.id, { cron: '0 9 * * 1-5', prompt: 'Summarize my inbox', fresh: true, connectors: null, ranNow: true });
+  const schedule = dreamshiftTools(t.id, () => ({ ask: null, done: null }) as never).find((x) => x.name === 'schedule')!;
+  await schedule.handler({ cron: '0 9 * * 1-5', prompt: 'Summarize my inbox and my calendar' });
+  await schedule.handler({ cron: '0 * * * *', prompt: 'Check the CI run' });
+  assert.deepEqual(store.getTask(t.id)!.workflow!.jobs.map((j) => j.prompt), ['Summarize my inbox and my calendar', 'Check the CI run']);
+  // Only the agent's own job gets "call unschedule" (report_done, the turn's instructions, ask_user).
+  assert.deepEqual(activeNonBotJobs(store.getTask(t.id)).map((j) => j.cron), ['0 * * * *']);
+});
+
 test('schedule tool: the same cron adds a connector to a frequent gated job and keeps its gate', async () => {
   const f = store.createTask({ prompt: 'p', cwd: dir, model: 'sonnet' });
   addJob(f.id, { cron: '*/15 * * * *', prompt: 'Watch', gate: 'echo TASKDESK_SKIP', fresh: true, connectors: ['slack'], title: 'Watch' });
@@ -93,6 +106,28 @@ test('schedule tool: the same cron adds a connector to a frequent gated job and 
   const job = store.getTask(f.id)!.workflow!.jobs[0];
   assert.equal(job.gate, 'echo TASKDESK_SKIP');
   assert.deepEqual(job.connectors, ['slack', 'github']);
+});
+
+test('schedule keeps the routine model when a goal check comes first at the same time', async () => {
+  const { botFrom } = await import('./bots.ts');
+  const t = store.createTask({ prompt: 'Builds', cwd: dir, model: 'sonnet' });
+  const bot = botFrom({ name: 'Builds', job: 'Keep builds fast' }, null, t.id);
+  if ('error' in bot) throw new Error(bot.error);
+  bot.goal = { id: 'goal1', metric: 'Duration', unit: 'min', source: 'CI', direction: 'down', target: 5, tracking: true, remaining: 0, paused: false, readings: [{ at: Date.now(), value: 13 }] };
+  const cron = '0 9 * * *';
+  const check = { id: bot.goal.id, cron, prompt: 'Measure', nextRunAt: Date.now() + 3_600_000, fresh: true };
+  store.updateTask(t.id, { bot, workflow: { jobs: [{ ...check }] } });
+  addJob(t.id, { cron, prompt: 'Report', title: 'Report', model: 'haiku' });
+  const id = store.getTask(t.id)!.workflow!.jobs[1].id;
+  const schedule = dreamshiftTools(t.id, () => ({ ask: null, done: null }) as never).find((x) => x.name === 'schedule')!;
+  const result = await schedule.handler({ cron: '0  9 * * *', prompt: 'Updated report', title: 'Report' });
+  assert.notEqual((result as { isError?: boolean }).isError, true, JSON.stringify(result));
+  const jobs = store.getTask(t.id)!.workflow!.jobs;
+  assert.equal(jobs.length, 2);
+  assert.deepEqual(jobs.find((j) => j.id === check.id), check);
+  const routine = jobs.find((j) => j.id === id)!;
+  assert.equal(routine.prompt, 'Updated report');
+  assert.equal(routine.model, 'haiku');
 });
 
 // Day of week in a cron: 0 and 7 are both Sunday (crontab(5)). From Monday 7 Dec 2026, 10:00 local time.
@@ -196,4 +231,29 @@ test('a routine about set when creating or editing the task keeps a whole emoji'
   const edited = await callApi(LOCAL_CTX, 'POST', `/api/tasks/${t.id}/name-job`, { jobId: store.getTask(t.id)!.workflow!.jobs[0].id, about });
   assert.equal(edited.status, 200, JSON.stringify(edited.body));
   assert.equal(store.getTask(t.id)!.workflow!.jobs[0].about, kept);
+});
+
+test('moving a routine twice keeps its original state even when a rename would fail', async () => {
+  const { stateFileOf } = await import('./runner.ts');
+  const chat = () => store.createTask({ prompt: 'Check', cwd: dir, model: 'sonnet' });
+  const first = chat();
+  const second = chat();
+  const third = chat();
+  addJob(first.id, { cron: '0 9 * * *', prompt: 'Check', title: 'Check' });
+  const job = store.getTask(first.id)!.workflow!.jobs[0];
+  const file = stateFileOf(first, job.id);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, 'last report 42');
+  // A directory at the destination prevents renaming a file over it.
+  fs.mkdirSync(stateFileOf(second, job.id));
+  for (const [from, to] of [[first, second], [second, third]]) {
+    const result = await callApi(LOCAL_CTX, 'POST', '/api/tasks/' + from.id + '/move-job', { jobId: job.id, to: to.id });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(store.getTask(from.id)!.workflow, null);
+    const moved = store.getTask(to.id)!.workflow!.jobs[0];
+    assert.equal(moved.id, job.id);
+    assert.equal(moved.nextRunAt, job.nextRunAt);
+    assert.equal(moved.stateTaskId, first.id);
+    assert.equal(fs.readFileSync(stateFileOf(to, moved.id, moved.stateTaskId), 'utf8'), 'last report 42');
+  }
 });

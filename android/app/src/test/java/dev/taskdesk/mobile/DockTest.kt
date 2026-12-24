@@ -67,6 +67,11 @@ class DockTest {
         assertEquals(d.id, Cards.openDoneOf(listOf(user("a"), d, user("Why X?", asks = true), said("Because.")))?.id)
     }
 
+    @Test fun doneCardClosedByBackToBotsIsNotOpen() {
+        val d = ChatEvent(id(), kind = "done", summary = "Done.", closed = "Back to Bots")
+        assertNull(Cards.openDoneOf(listOf(user("a"), d)))
+    }
+
     @Test fun emptyVoiceDoesNotCloseDoneCard() {
         val d = done()
         assertEquals(d.id, Cards.openDoneOf(listOf(user("a"), d, user("", voice = "empty")))?.id)
@@ -240,6 +245,24 @@ class DockTest {
             )
             assertEquals(o["name"]!!.jsonPrimitive.content, o["folded"]!!.jsonPrimitive.boolean, got)
         }
+        // "line": what every folded card shows (icon, title, the answer on the right), web/dock.ts foldLine.
+        val lines = cases["line"]!!.jsonArray
+        org.junit.Assert.assertTrue(lines.size >= 10)
+        for (c in lines) {
+            val o = c.jsonObject
+            val name = o["name"]!!.jsonPrimitive.content
+            val card = dev.taskdesk.mobile.api.json.decodeFromJsonElement(ChatEvent.serializer(), o["card"]!!)
+            val ans = o["answer"]?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.jsonObject?.let { a ->
+                Cards.FoldAnswer(a["picked"]!!.jsonArray.map { it.jsonPrimitive.int }, a["note"]?.jsonPrimitive?.content.orEmpty())
+            }
+            val want = o["line"]!!.jsonObject
+            val got = Cards.foldLine(card, ans)
+            assertEquals(name, want["icon"]!!.jsonPrimitive.content, got.icon)
+            assertEquals(name, want["title"]!!.jsonPrimitive.content, got.title)
+            assertEquals(name, want["answer"]?.jsonPrimitive?.content, got.answer)
+            assertEquals(name, want["answerKey"]?.jsonPrimitive?.content, got.answerKey)
+            assertEquals(name, want["n"]?.jsonPrimitive?.int, got.n)
+        }
         assertEquals("Done · Shipped the fix.", Cards.foldLineText(ChatEvent("d", kind = "done", summary = "**Shipped** the fix.\n\nMore text.")))
         assertEquals("Which region?", Cards.foldLineText(ask("Which `region`?")))
         assertEquals("Fixed __init__.py and **kwargs?", Cards.foldLineText(ask("Fixed `__init__.py` and `**kwargs`?")))
@@ -253,5 +276,20 @@ class DockTest {
         assertEquals("#4512 is merged: close it if a > b?", Cards.foldLineText(ask("#4512 is merged: close it if a > b?")))
         assertEquals("Done · Shipped the fix", Cards.foldLineText(ChatEvent("d", kind = "done", summary = "## _Shipped_ the __fix__\n\nMore text.")))
         assertEquals("Sign in again?", Cards.foldLineText(ask("> **Sign in** again?")))
+    }
+
+    @Test fun bugOfferClosesOnDirectReplyOrDoneButStaysBehindPlainQuestionAnswer() {
+        val bug = ask("Report this error?", proposal = Proposal("bug"))
+        assertEquals(bug.id, Cards.dockOf(listOf(user("a"), bug), true).proposal?.id)
+        val q = ask("Which draft?", answered = true)
+        assertNull(Cards.dockOf(listOf(user("a"), bug, user("Fix that error directly"), q, user("(skipped)")), true).proposal)
+        val d = done()
+        assertNull(Cards.dockOf(listOf(user("a"), bug, d), true).proposal)
+        assertEquals(d.id, Cards.dockOf(listOf(user("a"), bug, d), true).done?.id)
+        val bugAfterDone = ask("Report this error?", proposal = Proposal("bug"))
+        assertEquals(bugAfterDone.id, Cards.dockOf(listOf(user("a"), d, bugAfterDone), true).proposal?.id)
+        assertEquals(bug.id, Cards.dockOf(listOf(user("a"), bug, q, user("(skipped)")), true).proposal?.id)
+        val merge = ask("Merge with X?", proposal = Proposal("merge"))
+        assertEquals(merge.id, Cards.dockOf(listOf(user("a"), merge, user("More work")), true).proposal?.id)
     }
 }
